@@ -12,6 +12,10 @@ class Config:
     ref_g_max: float = 19.5
     crowd_radius_mas: float = 4000.0      # a reference star is dropped if a neighbour within this radius ...
     crowd_dmag: float = 3.0               # ... is less than this many magnitudes fainter
+    vet_crowd_dmag: float = 4.0           # vetting warns of a neighbour within crowd_radius_mas less than this many magnitudes fainter
+                                          # (one 3.2 mag fainter at 2.2 arcsec pulled catalogue positions by 13 and 19 mas)
+    crowd_far_radius_mas: float = 6000.0  # vetting also warns of a star within this radius ...
+    crowd_far_dmag: float = 1.0           # ... that is less than this many magnitudes fainter (Gaia BH27: 5.4 arcsec, equal brightness, 8 mas pull in Pan-STARRS1)
     control_dmag: float = 0.7             # control stars: within this of the target's G, held out of the frame
     control_max: int = 30
     local_scale_arcsec: float = 90.0      # Gaussian weight of reference stars about the target
@@ -40,12 +44,49 @@ class Config:
     n_tau: int = 30
     dchi2: float = 9.0                    # points within this of the best chi-squared count as allowed
     clip_sigma: float = 4.0               # ground epochs beyond this of the first best fit are removed
+    survey_offset: bool = True            # give each survey a free offset from the Gaia frame for the target, with a prior ...
+    offset_default: tuple = (("ps1", 3.5), ("sdss", 3.5), ("ztf", 3.5))   # ... of this width per coordinate (mas) unless measured:
+    offset_min_stars: int = 15            # ... the control stars of the field set it when at least this many ...
+    offset_min_epochs: int = 12           # ... have this many exposures each
+    offset_max_mas: float = 10.0
+    set_inflate_p: float | None = 0.01    # a data set whose scatter about the best orbit chance gives less often than this ...
+    set_inflate_min_points: int = 20      # ... and that has at least this many values gets its errors raised to match, ...
+    set_inflate_max: float = 3.0          # ... by at most this factor (None for set_inflate_p: never)
     n_cloud: int = 400
+    n_allowed_keep: int = 300             # allowed solutions kept per scan for forecasts
     n_profile_iter: int = 120             # local search steps in eccentricity and phase at each grid period
     # classification (mass function in solar masses)
     fm_candidate: float = 1.0
     fm_possible: float = 1.7
     min_dchi2_orbit: float = 50.0
+    # radial velocities (rvdata.py fetches them, joint.py fits them)
+    use_rv: bool = True
+    rv_min_points: int = 3                # fewer usable velocities than this are not fitted
+    rv_sig_max: float = 150.0             # km/s; a velocity less certain than this carries nothing
+    rv_zp_sigma: float = 2.0              # km/s; zero-point uncertainty of an instrument that states none
+    rv_error_scale: tuple = ()            # ((instrument, factor), ...) on the quoted errors; rvdata supplies defaults
+    rv_error_floor: tuple = ()            # ((instrument, km/s), ...) added in quadrature
+    rv_drop: tuple = ()                   # instruments to leave out
+    rv_teff_max: float | None = 7000.0    # Gaia RVS transit velocities of hotter stars are not used (None: use all)
+    rv_clip_sigma: float = 4.5            # velocities further than this from the best joint orbit are left out (at most a tenth)
+    rv_inflate_min_points: int = 8        # with at least this many velocities ...
+    rv_inflate_p: float = 0.01            # ... whose chi-squared at the best joint orbit chance gives less often than this,
+    rv_inflate_max: float = 5.0           # the velocity errors grow (by at most this factor) until the orbit fits them
+    # errors shared by the exposures of a season (ZTF: about 2 mas, arXiv:2612.05617 appendix A.6)
+    season_floor: bool = True
+    season_min_exposures: int = 8         # per star, band and season, for a seasonal mean to count
+    season_min_cells: int = 20            # seasonal means needed to measure a floor
+    season_floor_max_mas: float = 15.0
+    # mas; kept where the control stars cannot measure the floor.  Pan-STARRS1: seasonal means of control stars in 17
+    # fields scattered 1.18 times their errors (bands taken together), which 2.7 mas per season accounts for
+    season_floor_default: tuple = (("ztf", 2.0), ("ptf", 2.0), ("ps1", 2.7))
+    season_pool_bands: tuple = ("ps1",)   # surveys whose seasonal error is shared by all bands (few exposures per band)
+    # surveys whose frame tie carries an offset linear in Gaia colour, counted from the target's colour
+    colour_terms: tuple = ()
+    # image-level astrometry (imaging.py): surveys whose positions come from the images when measurements exist
+    image_surveys: tuple = ()
+    image_chi2_inflate: bool = True       # image positions of a target that fits the PSF badly get larger errors ...
+    image_chi2_inflate_max: float = 100.0 # ... by the square root of its chi-squared over that of stars of its flux, up to this ratio
     # downloads
     cone_radius_deg: float = 0.0917
     sdss_radius_deg: float = 0.0834

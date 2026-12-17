@@ -9,3 +9,4 @@ dist/
 work/
 catalogue/
 *.csv.gz
+logs/

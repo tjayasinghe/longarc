@@ -22,6 +22,8 @@ TWO_PI = 2.0 * np.pi
 def kepler_E(M, e, tol=1e-11, itmax=60):
     """Eccentric anomaly for mean anomaly ``M`` (any shape) and eccentricity ``e`` (scalar, 0 <= e < 1)."""
     M = np.mod(np.asarray(M, float), TWO_PI)
+    if M.size == 0:
+        return M
     E = M + e * np.sin(M) if e < 0.8 else np.full_like(M, np.pi)
     for _ in range(itmax):
         d = (E - e * np.sin(E) - M) / (1.0 - e * np.cos(E))
@@ -69,7 +71,11 @@ class OrbitModel:
         ``pf_al`` (along-scan parallax factor), ``eta`` (along-scan offset, mas) and ``sig`` (mas).
     ground : DataFrame or None
         One row per exposure with columns ``t``, ``x``, ``y`` (east and north offsets, mas), ``sig``,
-        ``pa``, ``pd`` (parallax factors), ``survey``, ``band``, ``zx``, ``zy`` (refraction terms).
+        ``pa``, ``pd`` (parallax factors), ``survey``, ``band``, ``zx``, ``zy`` (refraction terms).  An optional
+        column ``off`` (mas) gives each survey a free offset in x and y, the same for all its exposures, with a
+        Gaussian prior of that width about zero (``frames.offset_floor``); 0 or absent: no offset.
+
+    The chi-squared of ``solve`` and ``null_chi2`` include the penalty of the offset priors.
     """
 
     def __init__(self, gaia=None, ground=None, t_ref=T_REF, bands=BANDS, min_per_band=3):
@@ -102,11 +108,23 @@ class OrbitModel:
                 if m.sum() >= min_per_band:
                     k = np.zeros(self.n); k[n0:n0 + n_gr] = np.where(m, zx, 0.0); k[n0 + n_gr:] = np.where(m, zy, 0.0)
                     cols.append(k); names.append("kappa_" + b)
+        prior = []
+        if n_gr and "off" in ground:
+            off, sv = ground["off"].to_numpy(float), ground["survey"].to_numpy(object)
+            for s in dict.fromkeys(sv):
+                m = (sv == s) & np.isfinite(off) & (off > 0)
+                if m.any():
+                    for half, nm in ((0, "off_x_"), (1, "off_y_")):
+                        k = np.zeros(self.n); k[n0 + half * n_gr:n0 + (half + 1) * n_gr] = m
+                        cols.append(k); names.append(nm + str(s)); prior.append(float(np.median(off[m])) ** -2)
         self.fixed_names, self.names = names, names + ORBIT
         w = 1.0 / self.sig
         self.Fw = np.column_stack(cols) * w[:, None]
         self.yw, self.caw, self.cdw = self.y * w, self.ca * w, self.cd * w
         Gff = self.Fw.T @ self.Fw
+        if prior:                                         # Gaussian priors about zero on the survey offsets
+            i = np.arange(len(names) - len(prior), len(names)); Gff[i, i] += prior
+        self.Gff = Gff
         try:
             cf = cho_factor(Gff)
             self.Gff_inv = cho_solve(cf, np.eye(len(Gff)))

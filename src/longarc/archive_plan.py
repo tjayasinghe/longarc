@@ -1,0 +1,213 @@
+"""Rank archival astrometry epochs and assess independently measured positions."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+
+
+def _validate_positions(positions):
+    required = {"id", "t", "sig", "x", "y"}
+    if not required <= set(positions):
+        raise ValueError("positions require columns: " + ", ".join(sorted(required)))
+    p = positions.copy()
+    for c in ("t", "sig", "x", "y"):
+        p[c] = pd.to_numeric(p[c], errors="raise")
+    if p[list(required)].isna().any().any() or not np.isfinite(p[["t", "sig", "x", "y"]].to_numpy(float)).all():
+        raise ValueError("position values must be finite and complete")
+    if (p.sig <= 0).any():
+        raise ValueError("position sigmas must be positive")
+    p["id"] = p.id.astype(str).str.strip()
+    if p.id.duplicated().any() or p.id.eq("").any():
+        raise ValueError("position IDs must be unique and nonempty")
+    return p
+
+
+def append_positions(ground, positions, ra, dec):
+    """Append measured east/north offsets, preserving the given measurements verbatim.
+
+    Inputs are relative to the Gaia reference position at the Gaia reference epoch; callers
+    must not subtract proper motion or parallax.  ``ground`` is left untouched.
+    """
+    from .frames import par_factors
+    p = _validate_positions(positions)
+    survey = "archive_position"
+    if ground is not None and len(ground) and survey in set(ground.survey):
+        if set(p.id) & set(ground.loc[ground.survey == survey, "key"].astype(str)):
+            raise ValueError("duplicate archival measurement")
+    pa, pd_ = par_factors(float(ra), float(dec), p.t.to_numpy(float))
+    rows = pd.DataFrame({"key": p.id, "t": p.t, "sig": p.sig, "x": p.x, "y": p.y,
+                         "survey": survey, "band": "other", "off": 0.0, "zx": 0.0, "zy": 0.0,
+                         "pa": pa, "pd": pd_})
+    return pd.concat([ground, rows], ignore_index=True, sort=False)
+
+
+def _summary(name, before, fit, measured, dropped, cfg):
+    from .periodscan import classify
+
+    row = dict(name=name, supplied=len(measured),
+               rejected="|".join(k for k in dropped if k.startswith("archive_position:")),
+               dropped="|".join(dropped))
+    row["used"] = len(measured) - sum(k.startswith("archive_position:") for k in dropped)
+    for prefix, result in (("before_", before), ("after_", fit.summary())):
+        row[prefix + "class"] = classify(result, cfg)
+        row[prefix + "P_d"] = result["best"]["P_d"]
+        row[prefix + "fm"] = result["best"]["fm"]
+        row[prefix + "e"] = result["best"]["e"]
+        row[prefix + "high_e_open"] = result["open"] and result["best"]["e"] >= 0.9
+        for key in ("P_lo", "P_hi", "fm_lo", "fm_hi", "open", "dchi2_orbit"):
+            row[prefix + key] = result[key]
+    return row
+
+
+def _replay(ranked, model, allowed, gaia, ground, ra, dec, cfg, trials, finalists):
+    """Stress-test the shortlist with full scans, using the same mock stars and deviates at every date."""
+    from .adaptive import _predict
+    from .frames import par_factors
+    from .periodscan import classify, scan_with_clipping
+
+    heavy = allowed.fm >= cfg.fm_candidate
+    if ranked.empty or not heavy.any() or heavy.all():
+        return ranked
+    short = ranked.head(finalists)
+    t = short.t.to_numpy(float)
+    factors = par_factors(ra, dec, t)
+    rng = np.random.default_rng(86147)
+    for family, subset in (("heavy", allowed[heavy]), ("light", allowed[~heavy])):
+        wins = np.zeros(len(short))
+        # Model points are stress cases, not draws from an orbit posterior.
+        for index in rng.integers(len(subset), size=trials):
+            mean, _ = _predict(model, subset.iloc[index], t, *factors)
+            noise = rng.standard_normal(2)
+            for k, epoch in enumerate(short.itertuples()):
+                x, y = mean[k] + float(epoch.sig) * noise
+                mock = pd.DataFrame([dict(id=epoch.id, t=epoch.t, sig=epoch.sig, x=x, y=y)])
+                augmented = append_positions(ground, mock, ra, dec)
+                fit, dropped, _ = scan_with_clipping(gaia, augmented, cfg)
+                if f"archive_position:{epoch.id}" not in dropped:
+                    wins[k] += (classify(fit, cfg) == "candidate" if family == "heavy"
+                                else fit.fm_hi < cfg.fm_candidate)
+        ranked.loc[short.index, "recovered_" + family] = wins / trials
+    ranked["replay_score"] = ranked[["recovered_heavy", "recovered_light"]].min(axis=1) / ranked.cost.astype(float)
+    return ranked.sort_values("replay_score", ascending=False, kind="stable")
+
+
+def _archive_one(name, target, wd, cfg, epochs, measurements, trials=0, finalists=2):
+    """Recover the cached astrometry, optionally refit, then rank unused epochs."""
+    from .adaptive import rank_epochs
+    from .orbit import OrbitModel
+    from .periodscan import apply_inflation, scan_with_clipping
+    from .pipeline import load_data
+
+    res = json.loads(wd.path(name, "result.json").read_text())
+    if int(res["source_id"]) != int(target["source_id"]):
+        raise ValueError(f"{name}: source ID differs from the saved result")
+    prep, fit = res["prep"], res["joint"]
+    images = [sv for sv, kind in fit.get("positions", {}).items() if kind == "images"]
+    kwargs = dict(use=("gaia", *res["surveys"]), scale=prep.get("scale"), floor=prep.get("floor"),
+                  offset=prep.get("offset"), images=images)
+    gaia, ground = load_data(name, target, wd, cfg, **kwargs)
+    ra, dec = float(gaia.ra0.iloc[0]), float(gaia.dec0.iloc[0])
+    kept = ground
+    if ground is not None:
+        dropped = (ground.survey + ":" + ground.key).isin(fit.get("dropped_keys", []))
+        kept = ground.loc[~dropped].reset_index(drop=True)
+    model = OrbitModel(*apply_inflation(gaia, kept, fit.get("inflation")))
+    best = fit["best"]
+    chi = model.chi2(best["P_d"] / 365.25, best["e"], best["tau"])
+    allowed = pd.read_csv(wd.path(name, "allowed.csv"))
+    if (model.n != fit["n_values"] or not np.isclose(chi, best["chi2"], rtol=0, atol=1e-4)
+            or not np.isclose(allowed.chi2.min(), best["chi2"], rtol=0, atol=1e-4)):
+        raise ValueError(f"{name}: cached data, weights or allowed solutions differ from the saved scan")
+    summary = None
+    raw_ground = ground
+    if len(measurements):
+        unknown = set(measurements.id) - set(epochs.id)
+        if unknown:
+            raise ValueError(f"{name}: unknown measurement IDs {sorted(unknown)}")
+        measured = measurements.merge(epochs[["id", "t", "sig"]], on="id", validate="one_to_one")
+        raw_ground = append_positions(ground, measured, ra, dec)
+        # Recompute the error checks from the raw tables. Reusing the old
+        # inflation or the old clip mask would double-count the first fit.
+        refit, dropped, kept = scan_with_clipping(gaia, raw_ground, cfg)
+        model = OrbitModel(*apply_inflation(gaia, kept, refit.inflation))
+        allowed = refit.allowed
+        summary = _summary(name, fit, refit, measured, dropped, cfg)
+        epochs = epochs.loc[~epochs.id.isin(measured.id)]
+    ranked = rank_epochs(model, allowed, epochs, ra, dec, fm_cut=cfg.fm_candidate)
+    if trials:
+        ranked = _replay(ranked, model, allowed, gaia, raw_ground, ra, dec, cfg, trials, finalists)
+    ranked.insert(0, "name", name)
+    ranked.insert(1, "rank", np.arange(1, len(ranked) + 1))
+    return ranked, summary
+
+
+def add_parser(sub):
+    p = sub.add_parser("archive", help="rank independent archival positions using the astrometric scan")
+    p.add_argument("targets")
+    p.add_argument("--workdir", "-w", default="work")
+    p.add_argument("--epochs", required=True, help="CSV with id,t,sig and optionally name,cost")
+    p.add_argument("--out", default="ranked.csv", help="ranked unmeasured epochs by target")
+    p.add_argument("--only", nargs="+", metavar="NAME")
+    p.add_argument("--measurements", help="CSV with name,id,x,y, east and north offsets in mas")
+    p.add_argument("--refit-out", help="before and after comparisons for targets with measurements")
+    p.add_argument("--replays", type=int, default=0, help="full simulated refits per family per finalist (slow)")
+    p.add_argument("--finalists", type=int, default=2, help="number of top epochs to replay")
+    p.set_defaults(func=run)
+
+
+def _read_table(path, columns):
+    d = pd.read_csv(path, dtype={"name": str, "id": str}, keep_default_na=False)
+    if not len(d) or not set(columns) <= set(d):
+        raise ValueError(f"{path}: expected nonempty table with {columns}")
+    keys = ["name", "id"] if "name" in d else ["id"]
+    for key in keys:
+        d[key] = d[key].str.strip()
+        if d[key].eq("").any():
+            raise ValueError(f"{path}: blank {key}")
+    if d.duplicated(keys).any():
+        raise ValueError(f"{path}: duplicate IDs for the same target")
+    return d
+
+
+def run(a):
+    from pathlib import Path
+
+    from .config import Config
+    from .workdir import Workdir, load_targets
+
+    if bool(a.measurements) != bool(a.refit_out):
+        raise ValueError("use --measurements and --refit-out together")
+    if a.replays < 0 or a.finalists < 1:
+        raise ValueError("replays must be nonnegative and finalists positive")
+    paths = [Path(v).resolve() for v in (a.targets, a.epochs, a.measurements, a.out, a.refit_out) if v]
+    if len(paths) != len(set(paths)):
+        raise ValueError("inputs and output paths must be distinct")
+    targets, wd = load_targets(a.targets), Workdir(a.workdir)
+    epochs = _read_table(a.epochs, ["id", "t", "sig"])
+    names = a.only or (list(epochs.name.unique()) if "name" in epochs else list(targets))
+    if not names or len(set(names)) != len(names) or not set(names) <= set(targets):
+        raise ValueError("select distinct targets present in the target list")
+    measurements = pd.DataFrame(columns=["name", "id", "x", "y"])
+    if a.measurements:
+        measurements = _read_table(a.measurements, list(measurements))[list(measurements)]
+        if not set(measurements.name) <= set(targets):
+            raise ValueError("unknown target in measurements")
+        if not a.only and not set(measurements.name) <= set(names):
+            raise ValueError("target missing from epoch metadata")
+    parts, summaries = [], []
+    for name in names:
+        opt = epochs if "name" not in epochs else epochs.loc[epochs.name == name].drop(columns="name")
+        if not len(opt):
+            raise ValueError(f"{name}: no epoch metadata")
+        obs = measurements.loc[measurements.name == name]
+        ranked, summary = _archive_one(name, targets[name], wd, Config(), opt, obs, a.replays, a.finalists)
+        parts.append(ranked)
+        if summary is not None:
+            summaries.append(summary)
+    if a.refit_out:
+        if not summaries:
+            raise ValueError("no measurements for the selected targets")
+        pd.DataFrame(summaries).to_csv(a.refit_out, index=False)
+    pd.concat(parts, ignore_index=True).to_csv(a.out, index=False)

@@ -66,6 +66,140 @@ def rob(v):
     return 1.4826 * np.median(np.abs(v - np.median(v))) if len(v) else np.nan
 
 
+def season_index(t, ra_deg):
+    """Observing season of Julian years ``t`` for a star at right ascension ``ra_deg``: the year is cut where the
+    Sun passes the star, so one season is one unbroken stretch of visibility."""
+    return np.floor(np.asarray(t, float) - (79.0 / 365.25 + float(ra_deg) / 360.0) % 1.0).astype(int)
+
+
+def season_floor(ctrl: pd.DataFrame, epochs: pd.DataFrame, ra_deg, scale=1.0, cfg: Config = Config(), default=None):
+    """Error shared by the exposures of one season and band, measured on the control stars.
+
+    Hundreds of exposures average their random errors down to a milliarcsecond, and below that an error common
+    to a season shows (about 2 mas for ZTF; arXiv:2612.05617, appendix A.6).  For every control star and band
+    a constant offset and one refraction coefficient are removed, as the orbit fit does for the target, and
+    the residuals are averaged by season.  The floor is the scatter of those seasonal means beyond what their
+    random errors give.
+
+    ``default`` is the floor expected for the survey (mas).  Faint control stars cannot show a 2 mas floor under
+    seasonal means good to 7 mas, and "not seen" is then not "absent": the default is kept unless the control
+    stars are precise enough to show a smaller one (their two-sigma upper limit is below it) or they show a
+    larger one.  Returns ``(floor in mas, or None without a measurement and without a default; seasonal means used)``.
+    """
+    if ctrl is None or epochs is None or not len(ctrl) or not len(epochs) or "zx" not in epochs:
+        return default, 0
+    z = epochs.assign(key=epochs.key.astype(str)).drop_duplicates("key").set_index("key")[["zx", "zy"]]
+    c = ctrl[np.isfinite(ctrl.sig) & (ctrl.sig > 0)].assign(key=lambda d: d.key.astype(str)).join(z, on="key", how="inner")
+    if not len(c):
+        return default, 0
+    c = c.assign(season=season_index(c.t.to_numpy(float), ra_deg))
+    means, errs = [], []
+    for _, g in c.groupby(["source_id", "band"]):
+        n = len(g)
+        if n < 3 * cfg.season_min_exposures:
+            continue
+        w = 1.0 / g.sig.to_numpy(float); M = np.zeros((2 * n, 3))
+        M[:n, 0] = 1.0; M[n:, 1] = 1.0; M[:n, 2] = g.zx.to_numpy(float); M[n:, 2] = g.zy.to_numpy(float)
+        y, ww = np.concatenate([g.rx.to_numpy(float), g.ry.to_numpy(float)]), np.concatenate([w, w])
+        res = y - M @ np.linalg.lstsq(M * ww[:, None], y * ww, rcond=None)[0]
+        cells = [idx for idx in g.groupby("season").indices.values() if len(idx) >= cfg.season_min_exposures]
+        if len(cells) < 3:
+            continue
+        up = np.sqrt(len(cells) / (len(cells) - 1.0))       # the removed constant takes one seasonal mean's worth of scatter
+        for idx in cells:
+            wi = 1.0 / (scale * g.sig.to_numpy(float)[idx]) ** 2
+            for r in (res[:n][idx], res[n:][idx]):
+                means.append(up * float(np.sum(wi * r) / wi.sum())); errs.append(float(wi.sum() ** -0.5))
+    if len(means) < cfg.season_min_cells:
+        return default, len(means)
+    e2 = float(np.median(np.square(errs)))
+    excess = rob(means) ** 2 - e2
+    if default:                                             # see the docstring: keep the default unless the data can overrule it
+        err = 1.65 * e2 * np.sqrt(2.0 / (len(means) - 1.0))  # of the excess; 1.65 because the robust scatter is noisier than the rms
+        if excess + 2.0 * err < float(default) ** 2:
+            excess = excess + 2.0 * err                     # the controls show less: take their upper limit
+        elif excess - 2.0 * err <= float(default) ** 2:
+            excess = float(default) ** 2                    # the controls cannot tell: keep the default
+    return float(min(np.sqrt(max(excess, 0.0)), cfg.season_floor_max_mas)), len(means)
+
+
+def survey_offsets(ctrl: pd.DataFrame, epochs: pd.DataFrame, ra_deg, scale=1.0, floor_mas=None, min_epochs=12, pool_bands=False):
+    """Offset of each control star from its Gaia prediction over all its exposures of one survey.
+
+    One refraction coefficient per band is removed first, as the orbit fit removes it for the target, and the
+    exposures are weighted as the target's are (error scale and seasonal floor).  Returns the offsets in x and y
+    of all stars in one array, and their errors.
+    """
+    out, err = [], []
+    if ctrl is None or epochs is None or not len(ctrl) or not len(epochs) or "zx" not in epochs:
+        return np.array(out), np.array(err)
+    z = epochs.assign(key=epochs.key.astype(str)).drop_duplicates("key").set_index("key")[["zx", "zy"]]
+    c = ctrl[np.isfinite(ctrl.sig) & (ctrl.sig > 0)].drop(columns=["zx", "zy"], errors="ignore")
+    c = c.assign(key=lambda d: d.key.astype(str)).join(z, on="key", how="inner")
+    for _, g in c.groupby("source_id"):
+        g = apply_season_floor(g.assign(sig=g.sig * scale), floor_mas, ra_deg, pool_bands)
+        bands = [b for b, k in g.band.value_counts().items() if k >= 3]; g = g[g.band.isin(bands)]; n = len(g)
+        if n < min_epochs:
+            continue
+        M = np.zeros((2 * n, 2 + len(bands))); M[:n, 0] = 1.0; M[n:, 1] = 1.0
+        for j, b in enumerate(bands):
+            m = (g.band == b).to_numpy(); M[:n, 2 + j] = np.where(m, g.zx, 0.0); M[n:, 2 + j] = np.where(m, g.zy, 0.0)
+        w = 1.0 / g.sig.to_numpy(float); ww = np.concatenate([w, w]); A = M * ww[:, None]
+        cov = np.linalg.pinv(A.T @ A); x = cov @ (A.T @ (np.concatenate([g.rx.to_numpy(float), g.ry.to_numpy(float)]) * ww))
+        out += [float(x[0]), float(x[1])]; err += [float(np.sqrt(cov[0, 0])), float(np.sqrt(cov[1, 1]))]
+    return np.array(out), np.array(err)
+
+
+def offset_floor(ctrl: pd.DataFrame, epochs: pd.DataFrame, ra_deg, scale=1.0, floor_mas=None, cfg: Config = Config(), default=None,
+                 pool_bands=False):
+    """Width (mas, per coordinate) of the offset between one star's positions in a survey and the Gaia frame.
+
+    The frame tie removes what is common to the stars of an exposure.  What is particular to one star and the same
+    in all its exposures (its colour and brightness against those of the reference stars, the detector's response
+    near saturation, light of a neighbour) stays: over 17 fields the mean position of a control star in
+    Pan-STARRS1 or ZTF was off its Gaia prediction by 3.5 mas per coordinate beyond its error of 2 to 3 mas, and
+    one star in eight by more than three times its error.  The orbit fit gives the target one free offset per
+    survey with a Gaussian prior of this width (``OrbitModel``).
+
+    The width is the one that brings the scatter of the control stars' offsets to their errors.  It is measured
+    when ``cfg.offset_min_stars`` control stars have ``cfg.offset_min_epochs`` exposures each.  A few dozen stars
+    give it to a third at best, so ``default`` (the width over many fields) is kept unless the stars of this
+    field overrule it at two sigma: they show more (the measured width is used), or less (their upper limit is).
+    Returns ``(width or None, number of stars used)``.
+    """
+    o, e = survey_offsets(ctrl, epochs, ra_deg, scale, floor_mas, cfg.offset_min_epochs, pool_bands)
+    k = e < 3.0 * np.median(e) if len(e) else np.zeros(0, bool); o, e = o[k], e[k]; n = len(o) // 2
+    if n < cfg.offset_min_stars:
+        return default, n
+    fs = np.linspace(0.0, cfg.offset_max_mas, 201)
+    zs = np.array([rob(o / np.sqrt(e ** 2 + f ** 2)) for f in fs])
+
+    def width(level):                                     # the width at which the scatter falls to ``level`` times the errors
+        return float(fs[np.argmax(zs <= level)]) if (zs <= level).any() else float(cfg.offset_max_mas)
+
+    if not default:
+        return width(1.0), n
+    two = 2.0 * 0.82 / np.sqrt(len(o))                    # two sigma of a robust scatter of len(o) values
+    if width(1.0 - two) < default:
+        return width(1.0 - two), n                        # the controls show less: their upper limit
+    if width(1.0 + two) > default:
+        return width(1.0), n                              # the controls show more
+    return float(default), n
+
+
+def apply_season_floor(e: pd.DataFrame, floor_mas, ra_deg, pool_bands=False) -> pd.DataFrame:
+    """Add the seasonal floor to the errors of one survey's epochs: each of the n exposures of a season and band
+    (of a season, with ``pool_bands``) gets ``sig^2 + n floor^2``, so that their mean carries the floor undiminished."""
+    if not floor_mas or not len(e):
+        return e
+    e = e.copy(); cell = pd.Series(season_index(e.t.to_numpy(float), ra_deg), index=e.index).astype(str)
+    if not pool_bands:
+        cell = cell + e.band.astype(str)
+    n = cell.map(cell.value_counts()).to_numpy(float)
+    e["sig"] = np.sqrt(e.sig.to_numpy(float) ** 2 + n * float(floor_mas) ** 2)
+    return e
+
+
 def load_refs(cone: pd.DataFrame, target: dict, cfg: Config = Config()):
     """Reference and control stars from a Gaia cone around the target; returns (refs, target_row)."""
     c = cone.reset_index(drop=True)
@@ -123,6 +257,13 @@ def process_exposure(target, refs, tgt, x5, ra, dec, mjd, site, band, key, surve
     mags = R.phot_g_mean_mag.to_numpy(float); dm = mags - tgt.phot_g_mean_mag
     nfr = int(frame.sum())
     extra = [dm, dm ** 2] if (mag_terms and nfr >= 30) else [dm] if (mag_terms and nfr >= 15) else []
+    if survey in cfg.colour_terms and "bp_rp" in R and np.isfinite(tgt.get("bp_rp", np.nan)) and nfr >= 20:
+        # an offset that grows with colour (refraction, and whatever else the optics do to red and blue stars),
+        # measured on the reference stars of this exposure and counted from the target's colour, so that the
+        # transform is the one for a star of that colour; a star without a colour is taken to have the target's
+        dc = np.nan_to_num(R.bp_rp.to_numpy(float) - float(tgt.bp_rp), nan=0.0)
+        if np.std(dc[frame]) > 0.1:
+            extra = extra + [np.clip(dc, -2.0, 2.0)]
     L = cfg.local_scale_arcsec if nfr >= cfg.local_min_refs else 1e9
     M = np.column_stack([Xm / 1e5, Ym / 1e5, np.ones_like(Xm)] + extra)
     w = np.sqrt(np.exp(-R.dist.to_numpy(float) ** 2 / (2 * L ** 2))); keep = frame.copy()
@@ -303,6 +444,8 @@ def tie_mean_catalog(cat: pd.DataFrame, target, refs, tgt, x5, survey, cfg: Conf
     stars are moved to the epoch of their own catalogue entry with Gaia proper motions; parallax is ignored
     because a mean over seasons averages most of it out.  Returns one epoch row (or none) and control residuals.
     """
+    if len(cat) < 10:  # Empty CSV cones can have object-typed columns.
+        return pd.DataFrame(), pd.DataFrame()
     c = cat[np.isfinite(cat.ra) & np.isfinite(cat.dec) & np.isfinite(cat.epoch)].reset_index(drop=True)
     if len(c) < 10:
         return pd.DataFrame(), pd.DataFrame()
@@ -314,7 +457,9 @@ def tie_mean_catalog(cat: pd.DataFrame, target, refs, tgt, x5, survey, cfg: Conf
         return tan_proj(ra + pmra * dt / np.cos(np.radians(dec)) / 3.6e6, dec + pmdec * dt / 3.6e6, target["ra"], target["dec"])
 
     dt0 = t0 - T_REF; d, it = tree.query([x5[0] + x5[2] * dt0, x5[1] + x5[3] * dt0])
-    if d > 2500.0:
+    # A distant blend can bias the first orbit and cause valid exposures to
+    # be clipped even if that blend is itself rejected by the next scan.
+    if d > cfg.match_target_mas:
         return pd.DataFrame(), pd.DataFrame()
     ra, dec, pmra, pmdec = (refs[k].to_numpy(float) for k in ("ra", "dec", "pmra", "pmdec"))
     dist, idx = tree.query(np.column_stack(moved(ra, dec, pmra, pmdec, t0)))

@@ -53,3 +53,36 @@ def test_allowed_periods_stay_inside_the_scan_limits():
     s = scan(OrbitModel(gaia, None), FAST)
     assert FAST.p_min_d <= s.P_lo <= s.P_hi <= FAST.p_max_d * (1 + 1e-9)
     assert s.curve.P_d.max() <= FAST.p_max_d * (1 + 1e-9) and s.open
+
+
+def test_errors_of_a_set_the_orbit_cannot_explain_are_raised():
+    """Gaia errors quoted 1.6 times too small are found and raised; correct ones are left alone."""
+    from longarc.periodscan import apply_inflation, scan_with_clipping, set_inflation
+    cfg = Config(n_period=20, e_grid=(0.0, 0.4), n_tau=6)
+    gaia, ground = make_star(seed=3, n_ps1=20, n_ztf=60)
+    assert set_inflation(gaia, ground, cfg) == {}
+    low = gaia.assign(sig=gaia.sig / 1.6)
+    f = set_inflation(low, ground, cfg); assert set(f) == {"gaia"} and 1.3 < f["gaia"] < 1.95
+    g2, gr2 = apply_inflation(low, ground, f)
+    assert np.allclose(g2.sig, low.sig * f["gaia"]) and gr2.sig.equals(ground.sig) and np.allclose(low.sig, gaia.sig / 1.6)
+    bad = ground.assign(sig=np.where(ground.survey == "ps1", ground.sig / 2.0, ground.sig))
+    f = set_inflation(gaia, bad, cfg); assert set(f) == {"ps1"} and 1.5 < f["ps1"] < 2.5
+    s, _, _ = scan_with_clipping(low, ground, cfg)
+    assert set(s.inflation) == {"gaia"} and s.summary()["inflation"] == s.inflation
+    assert 0.6 < s.chi["gaia"][0] / s.chi["gaia"][1] < 1.4                # the scan ran on the raised errors
+    assert set_inflation(low, ground, Config(n_period=20, e_grid=(0.0, 0.4), n_tau=6, set_inflate_p=None)) == {}
+
+
+def test_mass_function_range_includes_the_linear_term_uncertainty():
+    """The error of the mass function at fixed period, eccentricity and phase is propagated and added to the range."""
+    from longarc.orbit import thiele_innes
+    from longarc.periodscan import _fm_sigma
+    A, B, F, G = thiele_innes(20.0, 0.7, 1.9, 0.3)
+    x = dict(parallax=2.0, A=A, B=B, F=F, G=G); cov = np.zeros((5, 5)); cov[0, 0] = 0.02 ** 2
+    f0, s = _fm_sigma(x, cov, 10.0)
+    assert np.isclose(f0, (20.0 / 2.0) ** 3 / 100.0) and np.isclose(s / f0, 3 * 0.02 / 2.0, rtol=1e-3)   # fm goes as parallax^-3
+    gaia, ground = make_star(seed=5, n_ps1=20, n_ztf=40)
+    gaia, ground, truth = inject_orbit(gaia, ground, 8.0, 9.0, 2.0, seed=2)
+    s = scan(OrbitModel(gaia, ground), FAST)
+    al = s.allowed                                       # the allowed grid points alone span less than the reported range
+    assert s.fm_lo < al.fm.min() and s.fm_hi > al.fm.max()

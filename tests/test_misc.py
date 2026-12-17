@@ -123,3 +123,65 @@ def test_mean_epoch_catalogue_tie_recovers_a_known_offset():
     assert len(rows) == 1 and len(ctrl) > 0 and rows.no_parallax[0] == 1 and rows.t[0] == pytest.approx(ep[0])
     assert rows.x[0] == pytest.approx(60.0, abs=4 * rows.sig[0] + 20) and rows.y[0] == pytest.approx(-45.0, abs=4 * rows.sig[0] + 20)
     assert 5 < rows.sig[0] < 60
+
+
+def test_season_floor_is_measured_or_falls_back():
+    """Seasonal means of control stars: a real floor is recovered; noisy controls keep the survey default; precise clean ones overrule it."""
+    import numpy as np, pandas as pd
+    from longarc.frames import apply_season_floor, season_floor, season_index
+    rng = np.random.default_rng(0)
+
+    def controls(floor, sig, n_star=12, n_season=6, n_per=40):
+        rows, eps = [], []
+        for s in range(n_season):
+            t = 2018.3 + s + rng.uniform(0.0, 0.4, n_per)
+            for k, tt in enumerate(t):
+                eps.append(dict(key="%d-%d" % (s, k), t=tt, zx=rng.normal(0, 0.3), zy=rng.normal(0, 0.3), band="r", sig=sig, survey="ztf"))
+            for star in range(n_star):
+                ox, oy = rng.normal(0, floor, 2)
+                rows += [dict(survey="ztf", key="%d-%d" % (s, k), t=tt, source_id=star, rx=ox + rng.normal(0, sig), ry=oy + rng.normal(0, sig),
+                              sig=sig, g=15.0, band="r") for k, tt in enumerate(t)]
+        return pd.DataFrame(rows), pd.DataFrame(eps)
+
+    c, e = controls(3.0, 10.0)
+    f, n = season_floor(c, e, 0.0); assert n == 12 * 6 * 2 and 2.2 < f < 3.8
+    assert 2.2 < season_floor(c, e, 0.0, default=0.5)[0] < 3.8      # a floor clearly above the default is kept as measured
+    c, e = controls(0.0, 40.0)                          # too noisy to see a 2 mas floor: the default stays
+    assert season_floor(c, e, 0.0, default=2.0)[0] == 2.0
+    c, e = controls(0.0, 3.0)                           # precise and clean: the default is overruled
+    assert season_floor(c, e, 0.0, default=2.0)[0] < 1.0
+    assert season_floor(c.iloc[:50], e, 0.0, default=2.0) == (2.0, 0) and season_floor(c.iloc[:50], e, 0.0)[0] is None
+    out = apply_season_floor(e, 2.0, 0.0)
+    assert np.allclose(out.sig ** 2, e.sig ** 2 + 40 * 4.0)      # 40 exposures share each season: their mean keeps the floor
+    assert len(set(season_index(e.t, 0.0))) == 6
+
+
+def test_offset_floor_is_measured_on_control_stars_or_falls_back():
+    """The width of the per-star offset between a survey and the Gaia frame, from the control stars."""
+    import numpy as np, pandas as pd
+    from longarc.frames import apply_season_floor, offset_floor, survey_offsets
+    rng = np.random.default_rng(1)
+
+    def controls(width, n_star=40, n_ep=36, sig=10.0):
+        eps = pd.DataFrame(dict(key=np.arange(n_ep).astype(str), t=np.sort(rng.uniform(2010.5, 2014.5, n_ep)), zx=rng.normal(0, 0.3, n_ep),
+                                zy=rng.normal(0.8, 0.1, n_ep), band=rng.choice(["g", "r", "i"], n_ep), sig=sig, survey="ps1"))
+        rows = []
+        for star in range(n_star):
+            ox, oy = rng.normal(0, width, 2); kappa = rng.normal(0, 20.0)      # each star has its own refraction coefficient
+            rows.append(eps.assign(source_id=star, rx=ox + kappa * eps.zx + rng.normal(0, sig, n_ep),
+                                   ry=oy + kappa * eps.zy + rng.normal(0, sig, n_ep)))
+        return pd.concat(rows, ignore_index=True), eps
+
+    c, e = controls(4.0)
+    o, err = survey_offsets(c, e, 0.0); assert len(o) == 80 and 1.5 < np.median(err) < 12.0
+    w, n = offset_floor(c, e, 0.0); assert n == 40 and 2.5 < w < 6.0
+    assert offset_floor(c, e, 0.0, default=3.5)[0] == 3.5                 # 40 stars cannot tell 4 from 3.5: the default stays
+    c, e = controls(9.0)
+    assert 6.5 < offset_floor(c, e, 0.0, default=3.5)[0] < 10.0           # clearly more than the default: as measured
+    c, e = controls(0.0)
+    assert offset_floor(c, e, 0.0)[0] < 1.5                               # nothing to find: nearly zero
+    assert 0.3 < offset_floor(c, e, 0.0, default=3.5)[0] < 2.6            # with a default: the upper limit, not zero
+    few = c[c.source_id < 5]
+    assert offset_floor(few, e, 0.0, default=3.5) == (3.5, 5) and offset_floor(few, e, 0.0)[0] is None
+    one = apply_season_floor(e, 2.7, 0.0, pool_bands=True); per = apply_season_floor(e, 2.7, 0.0)
+    assert (one.sig >= per.sig - 1e-12).all() and one.sig.mean() > per.sig.mean()   # a season shared by all bands weighs more

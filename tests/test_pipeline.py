@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 
+import numpy as np
 import pandas as pd
 
 from longarc import Config, Workdir, classify, scan_with_clipping
@@ -9,6 +10,51 @@ from longarc.pipeline import _summary, load_data, summarize, vet_target
 from synthetic import make_star
 
 FAST = replace(Config(), n_period=40, n_tau=20, n_cloud=150)
+
+
+def test_empty_urat1_cone():
+    from longarc.frames import tie_urat1
+
+    empty = pd.DataFrame(columns=["ra", "dec", "epoch"])
+    epochs, controls = tie_urat1(empty, None, None, None, None)
+    assert epochs.empty and controls.empty
+
+
+def test_mean_catalogue_respects_configured_target_radius():
+    from longarc.frames import tie_urat1
+
+    # Even a well populated field can lack a counterpart within 1.2 arcsec.
+    rng = np.random.default_rng(29)
+    xy = rng.uniform(10., 100., (40, 2))
+    refs = pd.DataFrame(dict(ra=150. + xy[:, 0] / 3600., dec=xy[:, 1] / 3600.,
+                             pmra=0., pmdec=0., control=False, phot_g_mean_mag=14.,
+                             dist=np.linalg.norm(xy, axis=1)))
+    noisy = np.vstack([[2., 0.], xy + rng.normal(0, .01, xy.shape)])
+    cat = pd.DataFrame(dict(ra=150. + noisy[:, 0] / 3600., dec=noisy[:, 1] / 3600., epoch=2014.))
+    target = dict(ra=150., dec=0.)
+    epochs, controls = tie_urat1(cat, target, refs, refs.iloc[0], np.zeros(5), FAST)
+    assert epochs.empty and controls.empty
+    relaxed = replace(FAST, match_target_mas=2500.)
+    epochs, _ = tie_urat1(cat, target, refs, refs.iloc[0], np.zeros(5), relaxed)
+    assert len(epochs) == 1
+
+
+def test_refit_keeps_prepared_survey(tmp_path):
+    from longarc.pipeline import PREP_VERSION, run_target
+
+    wd = Workdir(tmp_path)
+    gaia, ground = make_star(seed=22)
+    gaia.assign(ra0=150., dec0=20.).to_csv(wd.path("t", "gaia_transits.csv"), index=False)
+    ground.assign(survey="external").to_csv(wd.path("t", "ground_external.csv"), index=False)
+    prep = dict(prep_version=PREP_VERSION, epochs={"external": len(ground)})
+    wd.path("t", "prep.json").write_text(json.dumps(prep))
+    wd.path("t", "result.json").write_text('{"cached": true}')
+    target = dict(source_id=1, ra=150., dec=20.)
+    cfg = replace(FAST, surveys=("external",))
+    assert run_target("t", target, wd, cfg)["cached"]
+    result = run_target("t", target, wd, cfg, refit=True)
+    assert not result["errors"] and result["prep"] == prep
+    assert result["joint"]["ground"]["external"] > 0
 
 
 def test_vetting_repeats_the_scan_without_each_survey_and_flags_a_close_neighbour(tmp_path):
@@ -32,3 +78,36 @@ def test_vetting_repeats_the_scan_without_each_survey_and_flags_a_close_neighbou
     assert v["n_within_6arcsec"] == 1 and "neighbour within" in v["flags"]
     table = summarize({"t": target, "u": dict(source_id=2, ra=1.0, dec=1.0)}, wd)
     assert list(table.status) == ["ok", "missing"] and table.fm_lo[0] <= truth["fm"] <= table.fm_hi[0]
+    # the neighbour of Gaia BH27: equally bright, 5.4 arcsec away (8 mas pull on Pan-STARRS1 catalogue positions)
+    pd.DataFrame(dict(source_id=[1, 2], ra=[150.0, 150.0 + 5.4 / 3600 / np.cos(np.radians(20.0))], dec=[20.0, 20.0], phot_g_mean_mag=[15.0, 14.9])).to_csv(
+        wd.path("t", "gaia_cone.csv"), index=False)
+    v = vet_target("t", target, wd, FAST)
+    assert "star of similar brightness within 6 arcsec" in v["flags"] and "neighbour within" not in v["flags"]
+
+
+def test_velocity_verdict_and_hot_star_exclusion(tmp_path):
+    """The one-word verdict follows the whole-fit gain; RVS velocities of hot stars and clipped templates are refused."""
+    import json
+    from longarc import Config
+    from longarc.pipeline import rv_template_problem, rv_verdict
+    from longarc.workdir import Workdir
+
+    def result(gain, cls_a="possible", cls_v="possible", a=(0.5, 20.0), v=(0.5, 20.0)):
+        return dict(rv_checks=dict(gain=gain), class_scan=cls_a, class_rv=cls_v, joint=dict(fm_lo=a[0], fm_hi=a[1]), rv=dict(fm_lo=v[0], fm_hi=v[1]))
+
+    assert rv_verdict(result(12.0)) == "confirms" and rv_verdict(result(-15.0)) == "contradicts"
+    assert rv_verdict(result(1.0)) == "no decision"
+    assert rv_verdict(result(1.0, v=(0.5, 5.0))) == "narrows" and rv_verdict(result(1.0, v=(2.0, 20.0))) == "narrows"
+    assert rv_verdict(result(1.0, cls_v="ordinary")) == "narrows"
+    assert rv_verdict(dict(joint=dict(fm_lo=1, fm_hi=2))) == "no test" and rv_verdict(result(None)) == "no test"
+
+    wd = Workdir(tmp_path)
+    assert rv_template_problem("x", wd) == ""                                   # nothing fetched: nothing to refuse
+    wd.path("x", "rv.json").write_text(json.dumps(dict(gaia_rvs=dict(template=dict(requested=dict(teff=5600.0))))))
+    assert rv_template_problem("x", wd) == ""
+    wd.path("x", "rv.json").write_text(json.dumps(dict(gaia_rvs=dict(template=dict(requested=dict(teff=8000.0))))))
+    assert "too hot" in rv_template_problem("x", wd) and rv_template_problem("x", wd, Config(rv_teff_max=None)) == ""
+    wd.path("x", "rv.json").write_text(json.dumps(dict(gaia_rvs=dict(template=dict(requested=dict(teff=6500.0), clipped=True)))))
+    assert "clipped" in rv_template_problem("x", wd)
+    wd.path("x", "rv.json").write_text("not json")
+    assert rv_template_problem("x", wd) == ""

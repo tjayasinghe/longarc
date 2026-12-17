@@ -6,18 +6,21 @@ import numpy as np
 import pandas as pd
 
 from .config import Config
-from .orbit import OrbitModel, campbell, mass_function
+from .joint import make_model, semi_amplitude
+from .orbit import campbell, mass_function
 
 
 def run_mcmc(gaia, ground, cfg: Config = Config(), n_walkers=48, n_steps=3000, burn=1000, thin=8, n_draws=3000,
-             n_start=20000, seed=1) -> pd.DataFrame:
+             n_start=20000, seed=1, rv=None) -> pd.DataFrame:
     """Sample period (log-uniform between the scan limits), eccentricity (uniform, below 0.95) and phase.
 
-    The linear terms are integrated out during sampling and drawn afterwards for each kept sample.
-    Returns one row per draw with the elements, the linear terms, orbit size, inclination and mass function.
+    The linear terms are integrated out during sampling and drawn afterwards for each kept sample.  With
+    velocities (``rv``, the table of ``joint.prepare_rv``) the likelihood is the joint one of ``JointModel``.
+    Returns one row per draw with the elements, the linear terms, orbit size, inclination, mass function and
+    the velocity semi-amplitude of a dark companion (and with velocities the systemic velocity and node sign).
     """
     import emcee
-    mod = OrbitModel(gaia, ground); rng = np.random.default_rng(seed)
+    mod = make_model(gaia, ground, rv); rng = np.random.default_rng(seed)
     lo, hi = np.log(cfg.p_min_d / 365.25), np.log(cfg.p_max_d / 365.25)
 
     def lp(th):
@@ -37,7 +40,8 @@ def run_mcmc(gaia, ground, cfg: Config = Config(), n_walkers=48, n_steps=3000, b
         x = mod.draw_linear(P, e, tau, rng)
         a0, incl = campbell(x["A"], x["B"], x["F"], x["G"])
         rows.append(dict(P_d=P * 365.25, e=e, tau=tau, **x, a0=float(a0), incl=float(incl),
-                         fm=float(mass_function(a0, x["parallax"], P))))
+                         fm=float(mass_function(a0, x["parallax"], P)),
+                         K=float(semi_amplitude(P, e, x)) if x["parallax"] > 0 else float("nan")))
     out = pd.DataFrame(rows)
     out.attrs["acceptance"] = float(np.mean(sampler.acceptance_fraction))
     return out

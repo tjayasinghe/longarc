@@ -4,14 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "longarc"
-version = "0.1.0"
-description = "Long-arc astrometric orbits from Gaia DR4 epoch astrometry joined with survey positions"
+version = "0.2.0"
+description = "Long-arc astrometric orbits from Gaia DR4 epoch astrometry joined with survey positions and radial velocities"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "scipy>=1.10", "pandas>=2.0", "astropy>=5.3"]
 
 [project.optional-dependencies]
+archive = ["requests>=2.28"]
 mcmc = ["emcee>=3.1"]
+# Gaia DR4 RVS transit velocities ('longarc rv').  albireo is not on PyPI; survey velocities need nothing extra.
+rv = ["albireo[io] @ git+https://github.com/tjayasinghe/albireo"]
+# Orbit figures ('longarc plot').
+plots = ["matplotlib>=3.7"]
 test = ["pytest>=7"]
 
 [project.scripts]

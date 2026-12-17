@@ -71,3 +71,29 @@ def test_gaia_only_and_ground_only_models_build():
     assert OrbitModel(None, ground).n == 2 * len(ground)
     with pytest.raises(ValueError):
         OrbitModel(None, None)
+
+
+def test_survey_offsets_with_priors_match_brute_force():
+    """A free offset per survey with a Gaussian prior: the solve equals a least-squares fit with the prior as extra rows."""
+    gaia, ground = make_star(seed=4, n_ps1=30, n_ztf=60)
+    ground = ground.assign(off=np.where(ground.survey == "ps1", 3.5, 5.0))
+    ground.loc[ground.survey == "ps1", "x"] += 9.0       # Pan-STARRS1 sits 9 mas east of the Gaia frame for this star
+    mod = OrbitModel(gaia, ground); P, e, tau = 9.0, 0.3, 0.4
+    names = mod.fixed_names
+    assert [n for n in names if n.startswith("off_")] == ["off_x_ps1", "off_y_ps1", "off_x_ztf", "off_y_ztf"]
+    chi2, xf, xo, _, _ = mod.solve(P, e, np.array([tau]))
+    M = np.hstack([mod.Fw, mod._cols(P, e, np.array([tau]))[0]])
+    R = np.zeros((4, M.shape[1])); y = np.concatenate([mod.yw, np.zeros(4)])
+    for k, (n, w) in enumerate(zip(["off_x_ps1", "off_y_ps1", "off_x_ztf", "off_y_ztf"], [3.5, 3.5, 5.0, 5.0])):
+        R[k, names.index(n)] = 1.0 / w
+    A = np.vstack([M, R]); x = np.linalg.lstsq(A, y, rcond=None)[0]
+    assert np.isclose(chi2[0], np.sum((y - A @ x) ** 2), rtol=1e-9)
+    assert np.allclose(xf[0], x[:len(names)], atol=1e-6) and np.allclose(xo[0], x[len(names):], atol=1e-6)
+    assert 5.0 < xf[0][names.index("off_x_ps1")] < 10.0   # found, and shrunk towards zero by the prior
+    # without the offset the same 9 mas go into the orbit and the fit is worse by far more than the prior costs
+    plain = OrbitModel(gaia, ground.drop(columns="off"))
+    assert plain.solve(P, e, np.array([tau]))[0][0] > chi2[0] + 20.0
+    assert not [n for n in plain.fixed_names if n.startswith("off_")]
+    # the single-star chi-squared carries the same penalty
+    A0 = np.vstack([mod.Fw, R[:, :len(names)]]); x0 = np.linalg.lstsq(A0, y, rcond=None)[0]
+    assert np.isclose(mod.null_chi2, np.sum((y - A0 @ x0) ** 2), rtol=1e-9)

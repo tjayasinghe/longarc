@@ -15,6 +15,7 @@ import pandas as pd
 from scipy.optimize import minimize
 
 from .config import Config
+from .joint import make_model, semi_amplitude
 from .orbit import OrbitModel, campbell, mass_function
 
 COLS = ["P_d", "e", "tau", "chi2", "parallax", "A", "B", "F", "G"]
@@ -37,9 +38,11 @@ class ScanResult:
     n_grid: int
     n_allowed: int
     curve: pd.DataFrame = field(repr=False, default=None)   # best chi-squared per grid period
+    allowed: pd.DataFrame = field(repr=False, default=None)  # a sample of the allowed solutions, spread over mass function
+    inflation: dict = field(default_factory=dict)            # factors applied to the errors of data sets (``set_inflation``)
 
     def summary(self):
-        d = {k: v for k, v in self.__dict__.items() if k != "curve"}
+        d = {k: v for k, v in self.__dict__.items() if k not in ("curve", "allowed")}
         return d
 
 
@@ -48,14 +51,34 @@ def _derived(g):
     return a0, incl, mass_function(a0, g[:, 4], g[:, 0] / 365.25)
 
 
-def grid(mod: OrbitModel, periods_d, e_grid, n_tau):
-    """Chi-squared and linear terms at every (period, eccentricity, phase); rows follow ``COLS``."""
-    taus = np.linspace(0.0, 1.0, n_tau, endpoint=False)
+RV_E_EXTRA = (0.93, 0.949)  # eccentricities added to the grid when the model has velocities (0.949: the scan's upper limit)
+RV_ZOOM = 24                # phases tried between the grid neighbours of each row's best phase, with velocities, at e >= 0.7
+
+
+def grid(mod, periods_d, e_grid, n_tau):
+    """Chi-squared on a grid of period, eccentricity and phase; rows of ``COLS``.
+
+    With velocities the surface is far narrower in phase at high eccentricity than without: the velocity curve
+    is a spike at periastron that lasts a fraction (1 - e)^1.5 of the period, and a fit is only good where the
+    spike falls between the right two spectra.  The phase grid is therefore denser at high eccentricity (2, 4
+    and 8 times from e = 0.7, 0.85 and 0.92), and each such row is searched again between the neighbours of its
+    best phase.  Without this the best fit of a period was missed at some periods and found at others, and the
+    period profile came out jagged.
+    """
+    rv = bool(getattr(mod, "has_rv", False))
+    if rv:
+        e_grid = np.unique(np.append(np.asarray(e_grid, float), RV_E_EXTRA))
     out = []
     for P in np.atleast_1d(periods_d):
         for e in e_grid:
+            n = n_tau * (1 if not rv or e < 0.7 else 2 if e < 0.85 else 4 if e < 0.92 else 8)
+            taus = np.linspace(0.0, 1.0, n, endpoint=False)
             chi2, xf, xo, _, _ = mod.solve(P / 365.25, float(e), taus)
-            out.append(np.column_stack([np.full(n_tau, P), np.full(n_tau, e), taus, chi2, xf[:, 4], xo]))
+            out.append(np.column_stack([np.full(n, P), np.full(n, e), taus, chi2, xf[:, 4], xo]))
+            if rv and e >= 0.7 and np.isfinite(chi2).any():
+                k = int(np.nanargmin(chi2)); fine = (taus[k] + np.linspace(-1.0, 1.0, RV_ZOOM + 2)[1:-1] / n) % 1.0
+                chi2, xf, xo, _, _ = mod.solve(P / 365.25, float(e), fine)
+                out.append(np.column_stack([np.full(len(fine), P), np.full(len(fine), e), fine, chi2, xf[:, 4], xo]))
     return np.vstack(out)
 
 
@@ -168,7 +191,7 @@ def scan(mod: OrbitModel, cfg: Config = Config(), refine=True, seed=0) -> ScanRe
         try:
             c, x, cov = mod.fit(g[j, 0] / 365.25, g[j, 1], g[j, 2], cov=True)
             f0, s = _fm_sigma(x, cov, g[j, 0] / 365.25)
-        except Exception:
+        except (np.linalg.LinAlgError, ValueError, FloatingPointError, ZeroDivisionError):   # a singular point; nothing else is hidden
             continue
         k = np.sqrt(max(cfg.dchi2 - (g[j, 3] - best["chi2"]), 0.0))
         if np.isfinite(f0) and np.isfinite(s):
@@ -181,17 +204,82 @@ def scan(mod: OrbitModel, cfg: Config = Config(), refine=True, seed=0) -> ScanRe
     curve["fm_allowed_min"] = curve.P_d.map(al["min"]); curve["fm_allowed_max"] = curve.P_d.map(al["max"])
     curve["n_allowed"] = curve.P_d.map(al["size"]).fillna(0).astype(int)
     P_hi = float(g[ok, 0].max())
+    # a sample of the allowed solutions for forecasts: evenly spread in rank of mass function, best fit included
+    al_idx = np.where(ok)[0][np.argsort(fm[ok])]
+    if len(al_idx) > cfg.n_allowed_keep:
+        al_idx = al_idx[np.unique(np.round(np.linspace(0, len(al_idx) - 1, cfg.n_allowed_keep)).astype(int))]
+    allowed = df.iloc[np.unique(np.append(al_idx, i))].drop(columns="ok").assign(dchi2=lambda d: d.chi2 - best["chi2"]).reset_index(drop=True)
+    with np.errstate(all="ignore"):
+        allowed["K"] = [float(semi_amplitude(r.P_d / 365.25, r.e, dict(A=r.A, B=r.B, F=r.F, G=r.G, parallax=r.parallax)))
+                        for r in allowed.itertuples()]
+    best["K"] = float(semi_amplitude(best["P_d"] / 365.25, best["e"], best)) if best["parallax"] > 0 else float("nan")
+    if getattr(mod, "has_rv", False):
+        _, xb = mod.fit(best["P_d"] / 365.25, best["e"], best["tau"])
+        best.update(gamma=float(xb["gamma"]), rv_sign=float(xb["rv_sign"]))
     return ScanResult(best=best, null_chi2=float(mod.null_chi2), dchi2_orbit=float(mod.null_chi2 - best["chi2"]),
-                      n_values=int(mod.n), P_lo=float(g[ok, 0].min()), P_hi=P_hi, fm_lo=fm_lo, fm_hi=fm_hi,
+                      n_values=int(mod.n + getattr(mod, "n_rv", 0)), P_lo=float(g[ok, 0].min()), P_hi=P_hi, fm_lo=fm_lo, fm_hi=fm_hi,
                       a0_lo=float(a0[ok].min()), a0_hi=float(a0[ok].max()), open=bool(P_hi >= 0.95 * cfg.p_max_d),
                       chi=mod.chi2_by_set(best["P_d"] / 365.25, best["e"], best["tau"]),
-                      n_grid=int(len(g)), n_allowed=int(ok.sum()), curve=curve.drop(columns="ok"))
+                      n_grid=int(len(g)), n_allowed=int(ok.sum()), curve=curve.drop(columns="ok"), allowed=allowed)
 
 
-def scan_with_clipping(gaia, ground, cfg: Config = Config(), seed=0):
-    """Coarse scan, removal of ground epochs beyond ``clip_sigma`` of the best fit, then the full scan.
+def _excess(chi2, n, n_par, cfg: Config):
+    """Error factor that brings ``chi2`` of ``n`` values to its expectation, or None when chance explains it."""
+    from scipy.stats import chi2 as chi2_dist
+    dof = n - n_par
+    if not cfg.set_inflate_p or n < cfg.set_inflate_min_points or dof < 5 or chi2_dist.sf(chi2, dof) >= cfg.set_inflate_p:
+        return None
+    return float(min(np.sqrt(chi2 / dof), cfg.set_inflate_max))
 
-    Returns the scan result and the list of removed epochs as ``survey:key``.
+
+def set_inflation(gaia, ground, cfg: Config = Config()) -> dict:
+    """Factors by which the errors of each astrometric data set must grow for the best orbit to explain its scatter.
+
+    Quoted errors that are too small make the allowed ranges too narrow: single stars with an injected orbit, whose
+    Gaia transits scatter 1.5 times their errors, had the true orbit outside the allowed range in most trials.
+    Gaia is judged against its own best orbit (a coarse scan of Gaia alone), so that a disagreement with the
+    ground surveys cannot pass as Gaia noise; each ground survey against the best joint orbit, with Gaia's errors
+    already raised.  Only an excess that chance gives less often than ``cfg.set_inflate_p`` counts, and errors
+    are never lowered.  Returns ``{set: factor}`` for the sets that need one.
+    """
+    out = {}
+    if not cfg.set_inflate_p:
+        return out
+    if gaia is not None and len(gaia):
+        mg = OrbitModel(gaia, None); c, n = scan(mg, cfg, refine=False).chi["gaia"]
+        f = _excess(c, n, len(mg.fixed_names) + 7, cfg)    # linear terms, and period, eccentricity and phase
+        if f:
+            out["gaia"] = f
+    if ground is not None and len(ground):
+        mod = OrbitModel(*apply_inflation(gaia, ground, out))
+        for k, (c, n) in scan(mod, cfg, refine=False).chi.items():
+            f = None if k == "gaia" else _excess(c, n, 0, cfg)   # the orbit is set by Gaia: no terms are charged to a survey
+            if f:
+                out[k] = f
+    return out
+
+
+def apply_inflation(gaia, ground, inflation):
+    """Copies of the two tables with the errors of the sets named in ``inflation`` multiplied by their factors."""
+    inflation = inflation or {}
+    if gaia is not None and inflation.get("gaia"):
+        gaia = gaia.assign(sig=gaia.sig * inflation["gaia"])
+    if ground is not None and len(ground) and any(k != "gaia" for k in inflation):
+        f = ground.survey.astype(str).map(lambda k: inflation.get(k, 1.0)).to_numpy(float)
+        ground = ground.assign(sig=ground.sig * f)        # the seasonal floor is part of sig and grows with it
+    return gaia, ground
+
+
+def scan_with_clipping(gaia, ground, cfg: Config = Config(), seed=0, rv=None):
+    """Coarse scan, removal of ground epochs beyond ``clip_sigma`` of the best fit, error check, then the full scan.
+
+    Epochs are clipped against the astrometric fit alone, so velocities (``rv``, the table of
+    ``joint.prepare_rv``) cannot decide which positions are kept; they enter the full scan only.  Velocities are
+    never clipped: a velocity that disagrees with the orbit is evidence, not noise.  After clipping, the errors
+    of a data set that the best orbit does not explain are raised (``set_inflation``; the factors are in the
+    result's ``inflation``).
+    Returns the scan result, the list of removed epochs as ``survey:key`` and the ground table without them (its
+    errors as given: ``apply_inflation`` gives the tables the scan used).
     """
     dropped = []
     if ground is not None and len(ground) and cfg.clip_sigma:
@@ -203,7 +291,9 @@ def scan_with_clipping(gaia, ground, cfg: Config = Config(), seed=0):
         if bad.any() and (~bad).sum() >= 5:
             dropped = list((ground["survey"].astype(str) + ":" + ground["key"].astype(str))[bad])
             ground = ground[~bad].reset_index(drop=True)
-    return scan(OrbitModel(gaia, ground), cfg, seed=seed), dropped, ground
+    infl = set_inflation(gaia, ground, cfg)
+    s = scan(make_model(*apply_inflation(gaia, ground, infl), rv), cfg, seed=seed); s.inflation = infl
+    return s, dropped, ground
 
 
 def classify(s: ScanResult | dict, cfg: Config = Config()) -> str:

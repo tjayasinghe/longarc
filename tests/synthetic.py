@@ -19,3 +19,25 @@ def make_star(seed=0, n_gaia=80, n_ps1=40, n_ztf=200, parallax=2.0, pm=(5.0, -3.
                                sig=sig, pa=pa, pd=pd_, survey=["ps1"] * n_ps1 + ["ztf"] * n_ztf, band=rng.choice(["g", "r", "i"], n),
                                key=np.arange(n).astype(str), zx=rng.normal(0, 0.3, n), zy=rng.normal(0, 0.3, n)))
     return gaia, ground
+
+
+def true_rv(t, period_yr, e, tau, a0, omega, Omega, cosi, parallax, gamma=0.0, t_ref=2017.5):
+    """Radial velocity (km/s) of the visible star from Campbell elements, written out independently of longarc.joint:
+    z = r sin(nu + omega) sin i in au, differentiated numerically."""
+    from longarc.orbit import kepler_E
+
+    def z(tt):
+        E = kepler_E(2 * np.pi * ((np.asarray(tt, float) - t_ref) / period_yr - tau), e)
+        nu = 2 * np.arctan2(np.sqrt(1 + e) * np.sin(E / 2), np.sqrt(1 - e) * np.cos(E / 2))
+        r = (a0 / parallax) * (1 - e * np.cos(E))
+        return r * np.sin(nu + omega) * np.sqrt(1 - cosi ** 2)
+
+    h = 1e-4
+    return gamma + 4.740470463533349 * (z(np.asarray(t, float) + h) - z(np.asarray(t, float) - h)) / (2 * h)
+
+
+def make_rv(t, period_yr, e, tau, a0, omega, Omega, cosi, parallax, gamma=10.0, sig=1.0, seed=0, inst="spec", scale=1.0):
+    """A velocity table in the layout of ``longarc.joint.prepare_rv`` for the given elements; ``scale`` multiplies the orbital part."""
+    rng = np.random.default_rng(seed); t = np.asarray(t, float)
+    v = gamma + scale * true_rv(t, period_yr, e, tau, a0, omega, Omega, cosi, parallax) + rng.normal(0, sig, len(t))
+    return pd.DataFrame(dict(t=t, v=v, sig=np.full(len(t), float(sig)), inst=inst, zp_sig=0.0, key=np.arange(len(t)).astype(str)))

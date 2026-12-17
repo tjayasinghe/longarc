@@ -4,6 +4,6 @@ from .orbit import OrbitModel, campbell, kepler_E, mass_function, thiele_innes
 from .periodscan import ScanResult, classify, scan, scan_with_clipping
 from .workdir import Workdir, load_targets, shard
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["Config", "OrbitModel", "ScanResult", "Workdir", "campbell", "classify", "kepler_E", "load_targets",
            "mass_function", "scan", "scan_with_clipping", "shard", "thiele_innes"]
