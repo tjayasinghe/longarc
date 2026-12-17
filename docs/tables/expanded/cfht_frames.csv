@@ -1,0 +1,28 @@
+name,id,uri,status,detail,file,airmass,fwhm,n_control,affine,quadratic,n_ref,x,y,centroid,mjd
+bh27,cfht-54597,cadc:CFHT/988139p.fits.fz,accepted,,988139p_230.fits,1.052,0.5839685281186308,29.0,111.13386336443757,3.8594258895875906,46.0,207.4777076201501,417.0162598069674,1.0046834160553197,54597.47570438013
+bh27,cfht-54597,cadc:CFHT/988151p.fits.fz,accepted,,988151p_230.fits,1.005,0.5352319667171397,29.0,120.94101662714475,3.925226674417337,41.0,210.94298668623884,414.586671140118,0.7891842922317885,54597.51734826273
+bh27,cfht-54597,cadc:CFHT/988163p.fits.fz,accepted,,988163p_230.fits,1.0190001,0.5218749091639342,28.0,107.1132593923691,5.201879097136459,42.0,215.33888768977073,417.0161197874478,0.8740939658994028,54597.559189045336
+s3628160055495191424,cfht-52756,cadc:CFHT/700122p.fits.fz,rejected,ValueError: 700122p_230.fits: target not on a usable detector,,,,,,,,,,,
+s3628160055495191424,cfht-52756,cadc:CFHT/700123p.fits.fz,rejected,"ValueError: expected one usable target centroid (flag=[5], S/N=[230.77], saturated=True)",,,,,,,,,,,
+s3628160055495191424,cfht-52755,cadc:CFHT/699914p.fits.fz,rejected,ValueError: 699914p_230.fits: target not on a usable detector,,,,,,,,,,,
+s3628160055495191424,cfht-52755,cadc:CFHT/699915p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.166, filter=r.MP9601)",,,,,,,,,,,
+s3628160055495191424,cfht-52755,cadc:CFHT/699931p.fits.fz,rejected,ValueError: 699931p_230.fits: target not on a usable detector,,,,,,,,,,,
+s3628160055495191424,cfht-52755,cadc:CFHT/699932p.fits.fz,rejected,"ValueError: expected one usable target centroid (flag=[5], S/N=[303.36], saturated=True)",,,,,,,,,,,
+s3628160055495191424,cfht-52755,cadc:CFHT/699947p.fits.fz,rejected,ValueError: 699947p_230.fits: target not on a usable detector,,,,,,,,,,,
+s3628160055495191424,cfht-52755,cadc:CFHT/699948p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.177, filter=r.MP9601)",,,,,,,,,,,
+s3628160055495191424,cfht-52789,cadc:CFHT/703917p.fits.fz,rejected,ValueError: 703917p_230.fits: target not on a usable detector,,,,,,,,,,,
+s3628160055495191424,cfht-52789,cadc:CFHT/703918p.fits.fz,rejected,"ValueError: expected one usable target centroid (flag=[5], S/N=[166.8], saturated=True)",,,,,,,,,,,
+s3628160055495191424,cfht-52789,cadc:CFHT/703935p.fits.fz,rejected,ValueError: 703935p_230.fits: target not on a usable detector,,,,,,,,,,,
+s3628160055495191424,cfht-52789,cadc:CFHT/703936p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.2410001, filter=r.MP9601)",,,,,,,,,,,
+s3628160055495191424,cfht-52789,cadc:CFHT/703952p.fits.fz,rejected,ValueError: 703952p_230.fits: target not on a usable detector,,,,,,,,,,,
+s3628160055495191424,cfht-52789,cadc:CFHT/703953p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.546, filter=r.MP9601)",,,,,,,,,,,
+s3628160055495191424,cfht-52789,cadc:CFHT/703954p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.646, filter=r.MP9601)",,,,,,,,,,,
+s3628160055495191424,cfht-56755,cadc:CFHT/1699030p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.257, filter=r.MP9601)",,,,,,,,,,,
+s3628160055495191424,cfht-56755,cadc:CFHT/1699031p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.252, filter=r.MP9601)",,,,,,,,,,,
+s3628160055495191424,cfht-56755,cadc:CFHT/1699032p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.247, filter=r.MP9601)",,,,,,,,,,,
+s133852831875492992,cfht-58428,cadc:CFHT/2333021p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.299, filter=r.MP9602)",,,,,,,,,,,
+s133852831875492992,cfht-58428,cadc:CFHT/2333022p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.3200001, filter=r.MP9602)",,,,,,,,,,,
+s3388809465189364608,cfht-55567,cadc:CFHT/1269266p.fits.fz,rejected,"ValueError: expected one usable target centroid (flag=[32], S/N=[-1.69], saturated=False)",,,,,,,,,,,
+s3388809465189364608,cfht-55621,cadc:CFHT/1285892p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.1670001, filter=r.MP9601)",,,,,,,,,,,
+s3388809465189364608,cfht-55568,cadc:CFHT/1269377p.fits.fz,rejected,"ValueError: requires airmass <= 1.15 and r filter (airmass=1.5700001, filter=r.MP9601)",,,,,,,,,,,
+s3388809465189364608,cfht-55568,cadc:CFHT/1269415p.fits.fz,rejected,"ValueError: expected one usable target centroid (flag=[32], S/N=[-0.96], saturated=False)",,,,,,,,,,,

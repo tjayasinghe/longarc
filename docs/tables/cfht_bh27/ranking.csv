@@ -1,0 +1,2 @@
+name,rank,id,t,sig,cost,uris,score,n_heavy,n_light,method
+bh27,1,cfht-54597,2008.3587061297633,5.0,3,cadc:CFHT/988139p.fits.fz|cadc:CFHT/988151p.fits.fz|cadc:CFHT/988163p.fits.fz,0.5676504903828415,301,0,single_family_dispersion
