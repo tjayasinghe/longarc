@@ -642,11 +642,12 @@ def fetch_rv(name, target, wd: Workdir, which=("gaia_rvs", "surveys"), force=Fal
     unless ``force``.  A file ``<name>_rv_user.csv`` is merged in.  The json records what was queried and
     what failed, the template, Gaia's mean velocity, its error and transit count, and any DR4 row of the
     source in ``nss_two_body_orbit``, ``nss_non_linear_spectro``, ``rvs_two_body_orbit`` and
-    ``vari_rad_vel_statistics``.
+    ``vari_rad_vel_statistics``.  The returned dict also says whether this call wrote the velocities
+    (``fetched``; false when the stored json was returned), so that a caller knows if a fit is out of date.
     """
     fj = wd.path(name, "rv.json")
     if fj.exists() and not force:
-        return json.loads(fj.read_text())
+        return dict(json.loads(fj.read_text()), fetched=False)
     sid, ra, dec = int(target["source_id"]), float(target["ra"]), float(target["dec"])
     info = dict(name=name, source_id=sid, which=list(which), time=time.strftime("%Y-%m-%d %H:%M:%S"))
     parts = []
@@ -685,7 +686,7 @@ def fetch_rv(name, target, wd: Workdir, which=("gaia_rvs", "surveys"), force=Fal
     info["rows"] = df.groupby("inst").size().to_dict() if len(df) else {}
     info["usable"] = df[df.flag == ""].groupby("inst").size().to_dict() if len(df) else {}
     fj.write_text(json.dumps(info, indent=1, default=_clean))
-    return info
+    return dict(info, fetched=True)
 
 
 def load_rv(name, wd: Workdir):

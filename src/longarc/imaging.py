@@ -684,10 +684,15 @@ def _flush(name, wd, sv, psf_models, new_rows, new_qa, done_images):
                 allr[c] = np.nan
         allr[MEAS_COLUMNS].to_csv(f, index=False, compression="gzip")
     qf = wd.path(name, "imgqa_%s.csv" % sv)
-    q = pd.read_csv(qf) if qf.exists() else pd.DataFrame()
+    try:
+        q = pd.read_csv(qf) if qf.exists() else pd.DataFrame()
+    except pd.errors.EmptyDataError:                      # written by a batch in which every image failed to load
+        q = pd.DataFrame()
     if len(q):
         q = q[~q.image.isin(done_images)]
-    pd.concat([q, pd.DataFrame(new_qa)], ignore_index=True).to_csv(qf, index=False)
+    q = pd.concat([q, pd.DataFrame(new_qa)], ignore_index=True)
+    if len(q.columns):                                    # a file without columns cannot be read back
+        q.to_csv(qf, index=False)
 
 
 def measure_images(name, target, wd: Workdir, surveys=("ps1", "sdss", "ztf"), cfg: Config = Config(), psf_models=("moffat",),
@@ -801,6 +806,8 @@ def usable(meas: pd.DataFrame, chi2_max=None) -> pd.DataFrame:
     """Measurements without hard flags, with S/N above ``TIE_MIN_SNR`` and ``chi2_ratio`` below ``chi2_max``
     (default ``CHI2_EXCESS``); one per star and exposure (the one farthest from an image edge when a star was
     measured on two overlapping images).  Adds the column ``chi2_rel``."""
+    if not len(meas):                                     # a file with a header only reads back without numeric columns
+        return meas.assign(chi2_rel=np.nan)
     m = meas[((meas.flag.astype(int) & HARD_FLAGS) == 0) & (meas.snr >= TIE_MIN_SNR) & np.isfinite(meas.ra)].copy()
     m["chi2_rel"] = chi2_ratio(m)
     m = m[m.chi2_rel <= (CHI2_EXCESS if chi2_max is None else chi2_max)]
@@ -818,8 +825,15 @@ def _tie(meas, target, refs, tgt, x5, cfg, survey, extra=None, chi2_max=None):
     eps, ctrl = [], []
     for key, g in m.groupby("exposure"):
         k = int(key) if survey == "ztf" else str(key)
+        # The target's own measurement, by identifier.  Without it (not on the image, or rejected by ``usable``)
+        # the exposure gives no epoch: the nearest other star, a neighbour an arcsecond away, must not be taken
+        # for the target, as a tie that finds the target by position alone would take it.
+        own = np.flatnonzero((g.source_id == target["source_id"]).to_numpy())
+        if not len(own):
+            continue
         e, c = frames.process_exposure(target, R, tgt, x5, g.ra.to_numpy(float), g.dec.to_numpy(float), float(g.mjd.median()), o["site"],
-                                       str(g.band.iloc[0]), k, survey, cfg, mag_terms=o["mag_terms"], match_target_mas=o["match"])
+                                       str(g.band.iloc[0]), k, survey, cfg, mag_terms=o["mag_terms"], match_target_mas=o["match"],
+                                       target_index=int(own[0]))
         if e:
             if survey == "ztf":
                 e["seeing"] = float(g.fwhm_arcsec.median())

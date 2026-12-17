@@ -3,6 +3,7 @@ from dataclasses import replace
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from longarc import Config, Workdir, classify, scan_with_clipping
 from longarc.inject import inject_orbit
@@ -111,3 +112,48 @@ def test_velocity_verdict_and_hot_star_exclusion(tmp_path):
     assert "clipped" in rv_template_problem("x", wd)
     wd.path("x", "rv.json").write_text("not json")
     assert rv_template_problem("x", wd) == ""
+
+
+def test_a_stored_velocity_fit_is_reloaded_as_it_was_fitted():
+    """Figures and posterior samples must use the velocities as the scan left them: outliers out, errors raised."""
+    from longarc.pipeline import rv_as_fitted
+    rv = pd.DataFrame(dict(t=[2015.0, 2016.0, 2017.0, 2018.0], v=[1.0, 250.0, 2.0, 3.0], sig=[2.0, 2.0, 4.0, 2.0],
+                           inst="gaia_rvs", zp_sig=1.0, key=["gaia:10", "gaia:11", "gaia:12", "gaia:13"]))
+    out = rv_as_fitted(rv, dict(rv=dict(best={}), rv_dropped=["gaia:11"], rv_inflation=1.5))
+    assert list(out.key) == ["gaia:10", "gaia:12", "gaia:13"] and np.allclose(out.sig, [3.0, 6.0, 3.0])
+    assert list(rv.sig) == [2.0, 2.0, 4.0, 2.0] and len(rv) == 4                       # the input is left alone
+    assert rv_as_fitted(rv, dict(rv=dict(best={}), rv_dropped=[], rv_inflation=1.0)) is rv
+    assert rv_as_fitted(rv, dict(rv_dropped=["gaia:11"], rv_inflation=1.5)) is rv      # no stored velocity fit: nothing to follow
+    assert rv_as_fitted(None, dict(rv=dict(best={}))) is None
+
+
+def test_vetting_scans_gaia_with_velocities_on_the_errors_of_the_stored_fit(tmp_path, monkeypatch):
+    """The check of Gaia with the velocities alone uses Gaia's errors as the stored fit raised them."""
+    from longarc import pipeline
+    from longarc.pipeline import run_target, vet_target
+    from synthetic import make_rv
+
+    wd = Workdir(tmp_path); target = dict(source_id=1, ra=150.0, dec=20.0, parallax=2.0)
+    gaia, ground = make_star(seed=21)
+    gaia.assign(ra0=150.0, dec0=20.0).to_csv(wd.path("t", "gaia_transits.csv"), index=False)
+    for sv in ("ps1", "ztf"):
+        ground[ground.survey == sv].to_csv(wd.path("t", "ground_%s.csv" % sv), index=False)
+    wd.path("t", "prep.json").write_text(json.dumps(dict(prep_version=pipeline.PREP_VERSION, epochs=dict(ps1=40, ztf=200))))
+    pd.DataFrame(dict(source_id=[1], ra=[150.0], dec=[20.0], phot_g_mean_mag=[15.0])).to_csv(wd.path("t", "gaia_cone.csv"), index=False)
+    v = make_rv(np.linspace(2015.0, 2019.5, 12), 9.0, 0.3, 0.4, 0.0, 0.0, 0.0, 0.5, 2.0, sig=2.0)
+    v.rename(columns=dict(v="rv")).to_csv(wd.path("t", "rv.csv"), index=False)
+    r = run_target("t", target, wd, FAST)
+    assert not r["errors"] and r["rv"]
+    r["joint"]["inflation"] = dict(gaia=1.7); wd.path("t", "result.json").write_text(json.dumps(r))
+    seen = []
+    real = pipeline.scan_rv
+
+    def spy(gaia, ground, rv, cfg):
+        if ground is None:
+            seen.append(float(gaia.sig.median()))
+        return real(gaia, ground, rv, cfg)
+
+    monkeypatch.setattr(pipeline, "scan_rv", spy)
+    out = vet_target("t", target, wd, FAST)
+    assert "gaia_rv_error" not in out and len(seen) == 1
+    assert seen[0] == pytest.approx(1.7 * FAST.gaia_error_inflation * float(gaia.sig.median()))

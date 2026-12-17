@@ -217,14 +217,15 @@ def cmd_vet(a):
 def cmd_mcmc(a):
     from .mcmc import run_mcmc
     from .pipeline import load_data, prepare
-    from .pipeline import load_rv_table
+    from .pipeline import load_rv_table, rv_as_fitted
     targets, wd, cfg = load_targets(a.targets), Workdir(a.workdir), _config(a)
     p = prepare(a.name, targets[a.name], wd, cfg)
     res = wd.path(a.name, "result.json")
-    fit = json.loads(res.read_text()).get("joint", {}) if res.exists() else {}
+    result = json.loads(res.read_text()) if res.exists() else {}
+    fit = result.get("joint", {})
     gaia, ground = load_data(a.name, targets[a.name], wd, cfg, scale=p.get("scale"), floor=p.get("floor"), offset=p.get("offset"), drop=fit.get("dropped_keys"),
                              inflate=fit.get("inflation"))
-    rv = load_rv_table(a.name, wd, cfg)
+    rv = rv_as_fitted(load_rv_table(a.name, wd, cfg), result)   # without the scan's outliers, with its raised errors
     s = run_mcmc(gaia, ground, cfg, n_steps=a.steps, rv=rv)
     s.to_csv(wd.path(a.name, "samples_rv.csv" if rv is not None else "samples.csv"), index=False)
     print("%d velocities in the fit" % (0 if rv is None else len(rv)))

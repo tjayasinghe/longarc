@@ -105,7 +105,10 @@ def _archive_one(name, target, wd, cfg, epochs, measurements, trials=0, finalist
         raise ValueError(f"{name}: source ID differs from the saved result")
     prep, fit = res["prep"], res["joint"]
     images = [sv for sv, kind in fit.get("positions", {}).items() if kind == "images"]
-    kwargs = dict(use=("gaia", *res["surveys"]), scale=prep.get("scale"), floor=prep.get("floor"),
+    # A target with fewer than five tied epochs was scanned on Gaia alone (``run_target``) and its fit lists no
+    # ground data; loading those few epochs here would not be the saved scan.
+    use = ("gaia", *res["surveys"]) if fit.get("ground") else ("gaia",)
+    kwargs = dict(use=use, scale=prep.get("scale"), floor=prep.get("floor"),
                   offset=prep.get("offset"), images=images)
     gaia, ground = load_data(name, target, wd, cfg, **kwargs)
     ra, dec = float(gaia.ra0.iloc[0]), float(gaia.dec0.iloc[0])

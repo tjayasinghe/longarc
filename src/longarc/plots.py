@@ -64,7 +64,7 @@ def plot_target(name, target, wd: Workdir, cfg: Config = Config(), out=None, tit
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from .pipeline import load_data, load_rv_table
+    from .pipeline import load_data, load_rv_table, rv_as_fitted
 
     r = json.loads(wd.path(name, "result.json").read_text()); p = r["prep"]
     from dataclasses import replace
@@ -72,7 +72,7 @@ def plot_target(name, target, wd: Workdir, cfg: Config = Config(), out=None, tit
     fit = r.get("rv") or r["joint"]; b = fit["best"]; P, e, tau = b["P_d"] / 365.25, b["e"], b["tau"]
     gaia, ground = load_data(name, target, wd, cfg, scale=p.get("scale"), floor=p.get("floor"), offset=p.get("offset"), drop=fit.get("dropped_keys"),
                              inflate=fit.get("inflation"))
-    rv = load_rv_table(name, wd, cfg) if r.get("rv") else None
+    rv = rv_as_fitted(load_rv_table(name, wd, cfg), r) if r.get("rv") else None
     mod = JointModel(gaia, ground, rv); _, x = mod.fit(P, e, tau)
     now = now_jyear()
     plt.rcParams.update({"font.size": 9, "axes.edgecolor": MUTED, "axes.labelcolor": INK, "xtick.color": MUTED, "ytick.color": MUTED,

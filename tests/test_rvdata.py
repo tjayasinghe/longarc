@@ -1,4 +1,6 @@
 """Offline tests of the radial-velocity module: curve summaries, the table schema, user files, fail-soft queries."""
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -104,3 +106,23 @@ def test_asu_parser():
     d = rvdata._parse_asu(txt)
     assert list(d.columns) == ["MJD", "RV", "e_RV"] and len(d) == 2
     assert rvdata._num(d, "RV")[0] == 12.5 and np.isnan(rvdata._num(d, "RV")[1])
+
+
+def test_rv_command_keeps_the_fit_of_a_target_fetched_before(tmp_path, monkeypatch):
+    """Running 'longarc rv' again over a list must not throw away the scans of targets it has nothing new for."""
+    from longarc.cli import main
+    _stub_failures(monkeypatch)
+    monkeypatch.setattr(rvdata, "_gaia_rows", lambda ids: {})
+    wd = Workdir(tmp_path); targets = tmp_path / "targets.csv"
+    pd.DataFrame(dict(name=["star"], source_id=[123], ra=[10.0], dec=[20.0])).to_csv(targets, index=False)
+    args = ["rv", str(targets), "--workdir", str(tmp_path), "--which", "surveys"]
+    wd.path("star", "result.json").write_text("{}")
+    main(args)                                                                        # a first fetch: the fit is out of date
+    assert wd.has("star", "rv.json") and not wd.has("star", "result.json")
+    assert "fetched" not in json.loads(wd.path("star", "rv.json").read_text())
+    wd.path("star", "result.json").write_text("{}")
+    main(args)                                                                        # nothing fetched: the fit stays
+    assert wd.has("star", "result.json")
+    assert rvdata.fetch_rv("star", dict(source_id=123, ra=10.0, dec=20.0), wd)["fetched"] is False
+    main(args + ["--force"])                                                          # fetched again: redo the fit
+    assert not wd.has("star", "result.json")

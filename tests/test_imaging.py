@@ -142,3 +142,45 @@ def test_measure_and_tie_return_what_the_pipeline_needs():
     assert len(b3) and set(b3.source_id) <= set(bc.source_id) and not set(c3.source_id) & set(bc.source_id)
     a = imaging._annotate(b3, bc, "image")
     assert {"d_par", "d_perp", "nb_sep", "nb_dmag"} <= set(a.columns) and np.median(np.abs(a.d_par)) < 25
+
+
+def test_a_rejected_target_is_not_replaced_by_its_neighbour():
+    """An exposure whose target measurement is rejected gives no epoch; the neighbour an arcsecond away is never
+    recorded as the target."""
+    rng = np.random.default_rng(5); npix = 420; cone, w = _field(rng, npix=npix, sep_pair=1.0)
+    cone.loc[0, "phot_g_mean_mag"] = 19.3; cone.loc[1, "phot_g_mean_mag"] = 15.5       # faint target, bright neighbour 1" east
+    target = dict(source_id=1, ra=RA0, dec=DEC0); cfg = frames.Config()
+    psf = PSF.from_fwhm("moffat", 2.0, beta=2.5, sub=3)
+    stars, refs, bc = imaging.stars_to_measure(cone, target, cfg)
+    parts = []
+    for k, mjd in enumerate((58000.3, 58300.2)):
+        img, bad, px, py = _image_of(cone, w, rng, psf, npix)
+        m, info = measure_image(img, bad, w, mjd, cone, stars, "ztf")
+        m["exposure"] = str(20180000000000 + k); m["band"] = "r"; m["image"] = "img%d" % k; parts.append(m)
+    meas = pd.concat(parts, ignore_index=True)
+    _, tgt = frames.load_refs(cone, target, cfg); x5 = np.zeros(5)
+    e, _ = imaging.tie_ztf_images(meas, target, refs, tgt, x5, cfg)
+    assert len(e) == 2 and e.chi2_rel.notna().all() and np.all(np.hypot(e.x, e.y) < 500)
+    first = meas.exposure == meas.exposure.iloc[0]
+    meas.loc[first & (meas.source_id == 1), "flag"] |= imaging.FLAG_SHIFT             # the target's fit on one image is thrown out
+    e, c = imaging.tie_ztf_images(meas, target, refs, tgt, x5, cfg)
+    assert len(e) == 1 and str(e.key.iloc[0]) == str(meas.exposure[~first].iloc[0]) and np.hypot(e.x.iloc[0], e.y.iloc[0]) < 500
+    meas.loc[meas.source_id == 1, "flag"] |= imaging.FLAG_SHIFT                       # on both: no epoch at all
+    e, c = imaging.tie_ztf_images(meas, target, refs, tgt, x5, cfg)
+    assert len(e) == 0 and len(c) == 0
+
+
+def test_image_tables_without_rows_do_not_stop_a_run(tmp_path):
+    """A batch in which every image failed leaves files that the next batch and the tie must be able to read."""
+    from longarc.workdir import Workdir
+    wd = Workdir(tmp_path)
+    imaging._flush("t", wd, "ztf", ("moffat",), {"moffat": []}, [], ["img0"])           # nothing measured, no quality rows
+    imaging._flush("t", wd, "ztf", ("moffat",), {"moffat": []}, [dict(image="img1", n_good=3)], ["img1"])
+    assert list(pd.read_csv(wd.path("t", "imgqa_ztf.csv")).image) == ["img1"]
+    wd.path("u", "imgqa_ztf.csv").write_text("\n")                                    # as an earlier version wrote it
+    imaging._flush("u", wd, "ztf", ("moffat",), {"moffat": []}, [dict(image="img2", n_good=1)], ["img2"])
+    assert list(pd.read_csv(wd.path("u", "imgqa_ztf.csv")).image) == ["img2"]
+    empty = pd.read_csv(wd.path("t", "meas_ztf.csv.gz"))                                # header only
+    assert len(empty) == 0 and len(imaging.usable(empty)) == 0
+    e, c = imaging.tie_ztf_images(empty, dict(source_id=1, ra=RA0, dec=DEC0), None, None, np.zeros(5))
+    assert len(e) == 0 and len(c) == 0

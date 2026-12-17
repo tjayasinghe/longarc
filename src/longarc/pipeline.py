@@ -287,6 +287,23 @@ def scan_rv(gaia, ground, rv, cfg: Config = Config()):
     return sr, mod, rv, dict(dropped=out, inflation=f)
 
 
+def rv_as_fitted(rv, result: dict):
+    """The velocities as the stored fit with velocities used them: its outliers left out, its errors raised.
+
+    ``rv`` is the table of ``load_rv_table`` and ``result`` the target's ``result.json``, which records both steps
+    of ``scan_rv`` (``rv_dropped``, ``rv_inflation``).  Whatever fits the velocities again at the stored orbit
+    (figures, posterior samples) must use this table, or the velocities the scan set aside steer it after all.
+    Without a stored velocity fit the table is returned as it is.
+    """
+    if rv is None or not result.get("rv"):
+        return rv
+    out = {str(k) for k in result.get("rv_dropped") or []}
+    if out:
+        rv = rv[~rv.key.astype(str).isin(out)].reset_index(drop=True)
+    f = float(result.get("rv_inflation") or 1.0)
+    return rv.assign(sig=rv.sig * f) if f > 1.0 else rv
+
+
 def run_target(name, target, wd: Workdir, cfg: Config = Config(), force=False, *, refit=False) -> dict:
     """Prepare and scan one downloaded target.  Writes ``result.json``, ``scan.csv`` and ``scan_gaia.csv``."""
     rf = wd.path(name, "result.json")
@@ -532,7 +549,8 @@ def vet_target(name, target, wd: Workdir, cfg: Config = Config(), chi2red_gaia_m
         if r.get("class_rv") != r.get("class_scan"):
             flags.append("class is %s with velocities" % r.get("class_rv"))
         try:                                              # Gaia and the velocities alone: no survey position, so no blend and no frame tie
-            gaia, _ = load_data(name, target, wd, cfg, use=("gaia",)); rv = load_rv_table(name, wd, cfg)
+            # with Gaia's errors as the stored fit raised them, as the scan with velocities had them
+            gaia, _ = load_data(name, target, wd, cfg, use=("gaia",), inflate=j.get("inflation")); rv = load_rv_table(name, wd, cfg)
             if rv is not None:
                 s, _, _, _ = scan_rv(gaia, None, rv, cfg); cg = classify(s, cfg)
                 out.update(gaia_rv_class=cg, gaia_rv_P_best_d=s.best["P_d"], gaia_rv_P_lo_d=s.P_lo, gaia_rv_P_hi_d=s.P_hi, gaia_rv_fm_best=s.best["fm"],

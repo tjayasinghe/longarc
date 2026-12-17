@@ -236,16 +236,19 @@ def sigma_near(rx, ry, mags, keep, m0):
 
 
 def process_exposure(target, refs, tgt, x5, ra, dec, mjd, site, band, key, survey, cfg: Config = Config(),
-                     mag_terms=False, match_target_mas=None):
+                     mag_terms=False, match_target_mas=None, target_index=None):
     """One exposure: returns (epoch dict or None, list of control-star residual dicts).
 
-    ``x5`` is the single-star solution of the target (offsets, proper motion, parallax) used to find it.
+    ``x5`` is the single-star solution of the target (offsets, proper motion, parallax) used to find it: the
+    target is the detection nearest that prediction.  Where the caller knows which detection is the target's
+    (positions measured on the images carry the star's identifier) it gives ``target_index``, and no other
+    detection can stand in for the target.
     """
     tj = float(mjd_to_jyear(mjd)); dt = tj - T_REF
     pa, pdl = par_factors(target["ra"], target["dec"], [tj])
     tx, ty = x5[0] + x5[2] * dt + x5[4] * pa[0], x5[1] + x5[3] * dt + x5[4] * pdl[0]
     X, Y = tan_proj(ra, dec, target["ra"], target["dec"])
-    dd = np.hypot(X - tx, Y - ty); it = int(np.argmin(dd))
+    dd = np.hypot(X - tx, Y - ty); it = int(np.argmin(dd)) if target_index is None else int(target_index)
     if dd[it] > (match_target_mas or cfg.match_target_mas):
         return None, []
     Xg, Yg = predict(refs, tj, target["ra"], target["dec"])

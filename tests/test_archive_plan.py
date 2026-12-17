@@ -106,3 +106,31 @@ def test_replay_scores_both_mass_families_and_preserves_unplayed(monkeypatch):
     assert calls == ["a", "b", "a", "b"]
     assert list(result.id) == ["b", "a", "c"]
     assert result.replay_score.iloc[0] == 1 and np.isnan(result.replay_score.iloc[-1])
+
+
+def test_archive_ranks_epochs_for_a_target_scanned_on_gaia_alone(tmp_path):
+    """Fewer than five tied epochs: the saved scan used Gaia only, and the archive command must load it that way."""
+    import json
+    from longarc import Config, OrbitModel, Workdir, scan
+    from longarc.cli import main
+    from longarc.pipeline import _summary, load_data
+    from synthetic import make_star
+
+    wd = Workdir(tmp_path)
+    target = dict(ra=150., dec=20., source_id=11, name="t")
+    targets = tmp_path / "targets.csv"
+    pd.DataFrame([target]).to_csv(targets, index=False)
+    gaia, ground = make_star(n_ps1=3, n_ztf=0)
+    gaia.assign(ra0=150., dec0=20.).to_csv(wd.path("t", "gaia_transits.csv"), index=False)
+    ground.to_csv(wd.path("t", "ground_ps1.csv"), index=False)                         # tied, but too few to be used
+    g, none = load_data("t", target, wd, use=("gaia",))                                # as run_target scans such a target
+    assert none is None
+    fit = scan(OrbitModel(g, None), Config(n_period=12, n_tau=6, n_cloud=30, e_grid=(0., .4), n_profile_iter=16))
+    saved = dict(source_id=11, prep=dict(epochs=dict(ps1=3)), surveys=["ps1", "sdss", "ztf"], joint=_summary(fit))
+    wd.path("t", "result.json").write_text(json.dumps(saved))
+    fit.allowed.to_csv(wd.path("t", "allowed.csv"), index=False)
+    epochs, out = tmp_path / "epochs.csv", tmp_path / "ranked.csv"
+    epochs.write_text("id,t,sig\nold,2000,5\nnew,2028,2\n")
+    main(["archive", str(targets), "--workdir", str(tmp_path), "--epochs", str(epochs), "--out", str(out)])
+    ranked = pd.read_csv(out)
+    assert set(ranked.id) == {"old", "new"} and (ranked.score > 0).all()

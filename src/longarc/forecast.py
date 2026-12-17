@@ -7,8 +7,9 @@ velocities were fitted) and gives, for each family, the velocity change a spectr
 the mean Gaia RVS velocity, and the change over the next one and two years.  If the two families do not
 overlap, one or two spectra settle the star.
 
-Astrometry does not fix the sign of the velocity curve, so absolute changes are compared unless the fit used
-velocities (then each solution carries its sign).
+Astrometry does not fix the sign of the velocity curve, so absolute changes are compared, and two orbits count
+as told apart only if they differ for either sign.  That holds for a fit with velocities too: the allowed
+solutions are stored without the sign the velocities chose, so those forecasts are on the cautious side.
 """
 from __future__ import annotations
 

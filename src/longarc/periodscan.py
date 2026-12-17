@@ -275,7 +275,7 @@ def scan_with_clipping(gaia, ground, cfg: Config = Config(), seed=0, rv=None):
 
     Epochs are clipped against the astrometric fit alone, so velocities (``rv``, the table of
     ``joint.prepare_rv``) cannot decide which positions are kept; they enter the full scan only.  Velocities are
-    never clipped: a velocity that disagrees with the orbit is evidence, not noise.  After clipping, the errors
+    not clipped here: the few far from the best joint orbit are dealt with in ``pipeline.scan_rv``.  After clipping, the errors
     of a data set that the best orbit does not explain are raised (``set_inflation``; the factors are in the
     result's ``inflation``).
     Returns the scan result, the list of removed epochs as ``survey:key`` and the ground table without them (its
