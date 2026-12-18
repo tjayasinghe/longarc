@@ -109,7 +109,7 @@ def scan(mod: OrbitModel, cfg: Config = Config(), refine=True, seed=0) -> ScanRe
     curve_P = list(coarse_P)
 
     def clipped(th):
-        return float(np.clip(th[0], lo, hi)), float(np.clip(th[1], 0.0, 0.949)), float(th[2] % 1.0)
+        return float(np.clip(th[0], lo, hi)), float(np.clip(th[1], 0.0, cfg.e_max)), float(th[2] % 1.0)
 
     def f(th):
         lp, e, tau = clipped(th)

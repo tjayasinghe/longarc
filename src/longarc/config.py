@@ -41,6 +41,7 @@ class Config:
     p_max_d: float = 20000.0
     n_period: int = 60
     e_grid: tuple = (0.0, 0.075, 0.15, 0.225, 0.3, 0.375, 0.45, 0.525, 0.6, 0.675, 0.75, 0.825, 0.9)
+    e_max: float = 0.949                  # local searches stop at this eccentricity; raise it with grid points up to it
     n_tau: int = 30
     dchi2: float = 9.0                    # points within this of the best chi-squared count as allowed
     clip_sigma: float = 4.0               # ground epochs beyond this of the first best fit are removed
