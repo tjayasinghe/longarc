@@ -40,6 +40,7 @@ class ScanResult:
     curve: pd.DataFrame = field(repr=False, default=None)   # best chi-squared per grid period
     allowed: pd.DataFrame = field(repr=False, default=None)  # a sample of the allowed solutions, spread over mass function
     inflation: dict = field(default_factory=dict)            # factors applied to the errors of data sets (``set_inflation``)
+    n_par: int = 0             # free parameters of the astrometric fit: linear terms, period, eccentricity, phase (0: not recorded)
 
     def summary(self):
         d = {k: v for k, v in self.__dict__.items() if k not in ("curve", "allowed")}
@@ -220,7 +221,8 @@ def scan(mod: OrbitModel, cfg: Config = Config(), refine=True, seed=0) -> ScanRe
                       n_values=int(mod.n + getattr(mod, "n_rv", 0)), P_lo=float(g[ok, 0].min()), P_hi=P_hi, fm_lo=fm_lo, fm_hi=fm_hi,
                       a0_lo=float(a0[ok].min()), a0_hi=float(a0[ok].max()), open=bool(P_hi >= 0.95 * cfg.p_max_d),
                       chi=mod.chi2_by_set(best["P_d"] / 365.25, best["e"], best["tau"]),
-                      n_grid=int(len(g)), n_allowed=int(ok.sum()), curve=curve.drop(columns="ok"), allowed=allowed)
+                      n_grid=int(len(g)), n_allowed=int(ok.sum()), curve=curve.drop(columns="ok"), allowed=allowed,
+                      n_par=int(len(mod.names) + 3))
 
 
 def _excess(chi2, n, n_par, cfg: Config):
@@ -296,16 +298,37 @@ def scan_with_clipping(gaia, ground, cfg: Config = Config(), seed=0, rv=None):
     return s, dropped, ground
 
 
+def too_few_data(s: ScanResult | dict, cfg: Config = Config()) -> str | None:
+    """Why a scan has too few positions to be classed, or None when it has enough.
+
+    An orbit fit to Gaia alone has 12 free parameters.  With fewer values than that the linear solve is
+    singular: 9 transits of one star gave a chi-squared of -660 and a mass function of 1e13 Msun, which passed
+    as a candidate.  A fit is classed only if its astrometric values exceed its free parameters by at least
+    ``cfg.min_dof``.  Velocities are not counted: they fix period, eccentricity and phase, not the nine linear
+    terms.  A result saved before the parameter count was recorded (``n_par`` absent) is not judged.
+    """
+    d = s.summary() if isinstance(s, ScanResult) else s
+    n_par = int(d.get("n_par") or 0)
+    if not n_par:
+        return None
+    n_ast = int(d["n_values"]) - int((d.get("chi") or {}).get("rv", (0, 0))[1])
+    if n_ast - n_par < cfg.min_dof:
+        return "too few data: %d astrometric values for %d free parameters" % (n_ast, n_par)
+    return None
+
+
 def classify(s: ScanResult | dict, cfg: Config = Config()) -> str:
     """Class from a scan alone: ``candidate``, ``possible``, ``ordinary``, ``unresolved`` or ``no orbit``.
 
+    no orbit    the orbit gains less than ``min_dchi2_orbit`` over a single star, or the fit has too few
+                values to say (``too_few_data``)
     candidate   the lowest allowed mass function is at least ``fm_candidate`` (vetting still to come)
     possible    only the best fit is at least ``fm_possible``
     unresolved  the best fit is below that but the allowed periods reach the scan limit
     ordinary    below that, with a bounded period
     """
     d = s.summary() if isinstance(s, ScanResult) else s
-    if d["dchi2_orbit"] < cfg.min_dchi2_orbit:
+    if too_few_data(d, cfg) or d["dchi2_orbit"] < cfg.min_dchi2_orbit:
         return "no orbit"
     if d["fm_lo"] >= cfg.fm_candidate:
         return "candidate"

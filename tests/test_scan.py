@@ -86,3 +86,26 @@ def test_mass_function_range_includes_the_linear_term_uncertainty():
     s = scan(OrbitModel(gaia, ground), FAST)
     al = s.allowed                                       # the allowed grid points alone span less than the reported range
     assert s.fm_lo < al.fm.min() and s.fm_hi > al.fm.max()
+
+
+def test_a_fit_with_too_few_positions_is_not_classed():
+    """14 Gaia transits and no survey positions: 12 free parameters fit any signal, so the class is "no orbit"."""
+    from longarc import too_few_data
+    gaia, _ = make_star(seed=14, n_gaia=14, n_ps1=0, n_ztf=0)
+    gaia, _, _ = inject_orbit(gaia, None, m2=10.0, period_yr=12.0, parallax_mas=2.0, seed=3)
+    s = scan(OrbitModel(gaia, None), FAST)
+    assert s.n_par == 12 and s.n_values == 14
+    assert s.dchi2_orbit > FAST.min_dchi2_orbit                           # the orbit "explains" the data ...
+    assert classify(s, replace(FAST, min_dof=-99)) != "no orbit"          # ... and would be classed without the check
+    assert too_few_data(s, FAST) == "too few data: 14 astrometric values for 12 free parameters"
+    assert classify(s, FAST) == "no orbit"
+    # enough transits: the check stays silent and the class is as before
+    gaia, ground = make_star(seed=11)
+    gaia, ground, _ = inject_orbit(gaia, ground, m2=10.0, period_yr=12.0, parallax_mas=2.0, seed=7)
+    s = scan(OrbitModel(gaia, ground), FAST)
+    assert too_few_data(s, FAST) is None and classify(s, FAST) == "candidate"
+    # velocities do not make up for missing positions, and a result saved without the count is not judged
+    d = dict(s.summary(), n_values=14 + 44, n_par=12, chi=dict(gaia=[5.0, 14], rv=[40.0, 44]))
+    assert too_few_data(d, FAST) == "too few data: 14 astrometric values for 12 free parameters" and classify(d, FAST) == "no orbit"
+    d.pop("n_par")
+    assert too_few_data(d, FAST) is None and classify(d, FAST) == "candidate"

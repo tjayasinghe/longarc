@@ -59,6 +59,7 @@ class Config:
     fm_candidate: float = 1.0
     fm_possible: float = 1.7
     min_dchi2_orbit: float = 50.0
+    min_dof: int = 10                     # astrometric values a fit must have beyond its free parameters to be classed at all
     # radial velocities (rvdata.py fetches them, joint.py fits them)
     use_rv: bool = True
     rv_min_points: int = 3                # fewer usable velocities than this are not fitted

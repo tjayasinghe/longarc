@@ -23,7 +23,7 @@ from .inject import inject_orbit, inject_rv, rv_plan
 from .joint import JointModel, curve_check, prepare_rv
 from .masses import m2_from_fm
 from .orbit import OrbitModel, orbit_offsets, T_REF
-from .periodscan import apply_inflation, classify, scan, scan_with_clipping
+from .periodscan import apply_inflation, classify, scan, scan_with_clipping, too_few_data
 from .workdir import Workdir, shard
 
 PREP_VERSION = 3            # 2: survey offsets, Pan-STARRS1 seasonal floor; 3: offset width kept at the default unless overruled
@@ -317,6 +317,8 @@ def run_target(name, target, wd: Workdir, cfg: Config = Config(), force=False, *
         gaia, ground = load_data(name, target, wd, cfg, use=use, scale=p.get("scale"), floor=p.get("floor"), offset=p.get("offset"))
         s, dropped, ground = scan_with_clipping(gaia, ground, cfg)
         res["joint"] = _summary(s, ground, dropped); res["class_scan"] = classify(s, cfg)
+        if too_few_data(s, cfg):                          # say why the class is "no orbit": the numbers of such a fit mean nothing
+            res["errors"].append(too_few_data(s, cfg))
         gaia, ground = apply_inflation(gaia, ground, s.inflation)   # everything below uses the errors of this fit
         res["surveys"] = list(survey_names(cfg)); res["frame_model"] = cfg.frame_model
         s.curve.to_csv(wd.path(name, "scan.csv"), index=False); s.allowed.to_csv(wd.path(name, "allowed.csv"), index=False)

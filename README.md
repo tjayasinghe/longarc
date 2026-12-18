@@ -174,7 +174,9 @@ connections from one.
    (`inflation`) and `vet` lists them.
 7. **Classes** (`periodscan.classify`). `candidate`: lowest allowed mass function at least 1 Msun.
    `possible`: only the best fit is at least 1.7 Msun. `unresolved`: below that, but the period is open.
-   `ordinary`: below that with a bounded period. `no orbit`: no significant orbit.
+   `ordinary`: below that with a bounded period. `no orbit`: no significant orbit, or too few positions to
+   tell (fewer than 10 astrometric values beyond the fit's free parameters, 12 for Gaia alone; the result's
+   `errors` then say so).
 8. **Masses** (`masses.py`). Companion mass from the mass function for a dark companion; M-dwarf primary
    masses from Mann et al. (2019, [doi:10.3847/1538-4357/aaf3bc](https://doi.org/10.3847/1538-4357/aaf3bc)).
 9. **Injection tests** (`inject.py`). Black-hole orbits added to the real data of single stars near the
