@@ -11,12 +11,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from longarc import Config
 from longarc.frames import par_factors
 from longarc.inject import dark_companion_a0
 from longarc.orbit import orbit_offsets, thiele_innes
 from longarc.periodscan import classify, scan_with_clipping
-from longarc.pipeline import load_data
+from longarc.pipeline import SETTINGS_0_2_0, load_data
 from longarc.workdir import Workdir
+
+DECEMBER = Config(**SETTINGS_0_2_0)      # as the December reports were made
 
 
 def reconstruct(row):
@@ -55,7 +58,7 @@ def compare(record):
     star = next(cone[cone.source_id == int(name[1:])].itertuples())
     assert star.source_id == int(name[1:])
     star = pd.Series(star._asdict(), dtype=object)
-    gaia, ground = load_data(name, star, wd, scale=prep['scale'], floor=prep['floor'],
+    gaia, ground = load_data(name, star, wd, DECEMBER, scale=prep['scale'], floor=prep['floor'],
                              offset=prep['offset'])
     seed, e, ci, node, peri, tau = reconstruct(row)
     assert abs(ci) < .5 and row.inj_period_yr == 30
@@ -71,7 +74,7 @@ def compare(record):
         q = ground.assign(x=ground.x + x, y=ground.y + y)
         if label == 'archive':
             q = archival_position(star, q, coeff, e, tau)
-        scan, _, _ = scan_with_clipping(g, q, seed=seed)
+        scan, _, _ = scan_with_clipping(g, q, DECEMBER, seed=seed)
         out.update({label: classify(scan), label + '_cosi': cosi,
                     label + '_open': scan.open, label + '_fm_lo': scan.fm_lo,
                     label + '_fm_hi': scan.fm_hi, label + '_P_d': scan.best['P_d']})

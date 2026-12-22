@@ -187,6 +187,28 @@ def offset_floor(ctrl: pd.DataFrame, epochs: pd.DataFrame, ra_deg, scale=1.0, fl
     return float(default), n
 
 
+def exposure_spread(e: pd.DataFrame, ctrl: pd.DataFrame, scale=1.0) -> pd.DataFrame:
+    """The epochs of one survey with two more columns: ``ctrl_rms``, the scatter of the control stars of each exposure in units of their errors,
+    and ``ctrl_p``, how often chance gives as much.
+
+    An exposure can shift every star as bright as the target, and the errors of the positions do not say so.  The worst
+    are from Pan-STARRS1 before 2011-05-03, when the camera moved bright stars along its rows by up to 250 mas (Magnier et
+    al. 2020, arXiv:1612.05242): the survey's correction leaves up to 90 mas.  The residuals of a control star are counted
+    from their median in the band and in units of the star's own scatter where that is above its errors.  For ``ctrl_p``
+    none counts for more than 3 of them, so that one bad star seldom condemns an exposure, and for ``ctrl_rms`` none for
+    more than 10.
+    """
+    from scipy.stats import chi2
+    if ctrl is None or not len(ctrl) or not len(e):
+        return e.assign(ctrl_rms=0.0, ctrl_p=1.0) if len(e) else e
+    c = ctrl[np.isfinite(ctrl.sig) & (ctrl.sig > 0)]; g = c.groupby(["source_id", "band"])
+    z = pd.concat([pd.DataFrame(dict(key=c.key.astype(str), star=c.source_id, z=(c[k] - g[k].transform("median")) / (c.sig * scale))) for k in ("rx", "ry")])
+    z2 = (z.z / np.maximum(1.0, 1.4826 * z.z.abs().groupby(z.star).transform("median"))) ** 2
+    s = pd.DataFrame(dict(low=np.minimum(z2, 9.0), high=np.minimum(z2, 100.0))).groupby(z.key).agg(["sum", "size"]); key = e.key.astype(str)
+    return e.assign(ctrl_rms=key.map(np.sqrt(s.high["sum"] / s.high["size"])).fillna(0.0).astype(float),
+                    ctrl_p=key.map(pd.Series(chi2.sf(s.low["sum"], s.low["size"]), index=s.index)).fillna(1.0).astype(float))
+
+
 def apply_season_floor(e: pd.DataFrame, floor_mas, ra_deg, pool_bands=False) -> pd.DataFrame:
     """Add the seasonal floor to the errors of one survey's epochs: each of the n exposures of a season and band
     (of a season, with ``pool_bands``) gets ``sig^2 + n floor^2``, so that their mean carries the floor undiminished."""

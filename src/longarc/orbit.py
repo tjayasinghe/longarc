@@ -20,8 +20,11 @@ TWO_PI = 2.0 * np.pi
 
 
 def kepler_E(M, e, tol=1e-11, itmax=60):
-    """Eccentric anomaly for mean anomaly ``M`` (any shape) and eccentricity ``e`` (scalar, 0 <= e < 1)."""
-    M = np.mod(np.asarray(M, float), TWO_PI)
+    """Eccentric anomaly for mean anomaly ``M`` (any shape) and eccentricity ``e`` (0 <= e < 1; one value, or an array
+    that broadcasts against ``M``)."""
+    if np.size(e) > 1:
+        return _kepler_many(M, e)
+    M = np.mod(np.asarray(M, float), TWO_PI); e = float(np.ravel(e)[0])
     if M.size == 0:
         return M
     E = M + e * np.sin(M) if e < 0.8 else np.full_like(M, np.pi)
@@ -31,6 +34,19 @@ def kepler_E(M, e, tol=1e-11, itmax=60):
         if np.max(np.abs(d)) < tol:
             break
     return E
+
+
+def _kepler_many(M, e):
+    """``kepler_E`` for many eccentricities at once, without iteration (Markley 1995, CeMDA 63, 101)."""
+    M = np.mod(np.asarray(M, float), TWO_PI); far = M > np.pi; m = np.where(far, TWO_PI - M, M); m2 = m * m
+    k = (3 * np.pi ** 2 + 1.6 * np.pi * (np.pi - m) / (1.0 + e)) / (np.pi ** 2 - 6.0); d = 3.0 * (1.0 - e) + k * e
+    r, q = m * (3.0 * k * d * (d - 1.0 + e) + m2), 2.0 * k * d * (1.0 - e) - m2; q2 = q * q
+    w = np.cbrt(r + np.sqrt(q2 * q + r * r)); w *= w
+    E = (2.0 * r * w / (w * w + w * q + q2) + m) / d                            # good to 0.02 percent ...
+    s, c = e * np.sin(E), e * np.cos(E); f, f1 = E - s - m, 1.0 - c             # ... and one step of fifth order
+    x = -f / (f1 - 0.5 * f * s / f1); x = -f / (f1 + 0.5 * x * s + x * x * c / 6.0)
+    E = E - f / (f1 + 0.5 * x * s + x * x * c / 6.0 - x ** 3 * s / 24.0)
+    return np.where(far, TWO_PI - E, E)
 
 
 def thiele_innes(a0, omega, Omega, cosi):
@@ -139,12 +155,15 @@ class OrbitModel:
 
     # -- core solve, vectorised over phase ---------------------------------------------------------
     def _cols(self, period_yr, e, taus):
+        if np.size(period_yr) > 1 or np.size(e) > 1:      # one orbit per phase
+            period_yr, e = np.reshape(period_yr, (-1, 1)), np.reshape(e, (-1, 1))
         E = kepler_E(TWO_PI * (self.dt[None, :] / period_yr - taus[:, None]), e)
         X, Y = np.cos(E) - e, np.sqrt(1.0 - e * e) * np.sin(E)
         return np.stack([self.cdw * X, self.caw * X, self.cdw * Y, self.caw * Y], axis=2)  # (J, N, 4)
 
     def solve(self, period_yr, e, taus):
-        """Best linear terms for one period and eccentricity at every phase in ``taus``.
+        """Best linear terms for one period and eccentricity at every phase in ``taus``, or for one orbit per phase when
+        ``period_yr`` and ``e`` are arrays as long as ``taus``.
 
         Returns ``chi2 (J,)``, ``xf (J, n_fixed)``, ``xo (J, 4)`` and the Schur pieces ``S, W``.
         """

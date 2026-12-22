@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,6 +8,8 @@ version = "0.2.0"
 description = "Long-arc astrometric orbits from Gaia DR4 epoch astrometry joined with survey positions and radial velocities"
 readme = "README.md"
 requires-python = ">=3.10"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 dependencies = ["numpy>=1.24", "scipy>=1.10", "pandas>=2.0", "astropy>=5.3"]
 
 [project.optional-dependencies]

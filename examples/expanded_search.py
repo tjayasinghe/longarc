@@ -14,7 +14,7 @@ import pandas as pd
 from longarc import Config, OrbitModel, Workdir, load_targets
 from longarc.adaptive import rank_epochs
 from longarc.archive_plan import append_positions
-from longarc.pipeline import SURVEYS, load_data, prepare, run_target, summarize, vet_target
+from longarc.pipeline import SETTINGS_0_2_0, SURVEYS, load_data, prepare, run_target, summarize, vet_target
 
 BASE = Path("work")
 NEW = BASE / "expanded"
@@ -24,7 +24,7 @@ CATALOGUES = ("ptf", "nsc", "ucac4", "tmass", "urat1")
 
 
 def settings(images=(), extra=()):
-    cfg = Config()
+    cfg = Config(**SETTINGS_0_2_0)                        # those of the December runs, whose positions and weights are kept
     return replace(cfg, image_surveys=tuple(images), extra_surveys=tuple(extra),
                    offset_default=cfg.offset_default + (("ptf", 3.5), ("nsc", 3.5)),
                    season_floor_default=cfg.season_floor_default + (("nsc", 2.),))
@@ -82,6 +82,7 @@ def stage(name, target):
         prior["sigma"]["cfht"] = float(data.sig.median())
         additions.append("cfht")
     cfg = settings(images, additions)
+    prior.pop("settings", None)                           # those of the original surveys alone do not describe what was put together here
     wd.path(name, "prep.json").write_text(json.dumps(prior))
     _, add = load_data(name, target, wd, cfg, use=tuple(additions), scale=prior["scale"],
                        floor=prior["floor"], offset=prior["offset"])

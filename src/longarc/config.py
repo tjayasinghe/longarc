@@ -1,7 +1,13 @@
 """Every tunable number of the pipeline in one place."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+import json
+from dataclasses import asdict, dataclass, fields
+
+
+def _tuples(v):
+    """Lists, also nested ones, as the tuples that ``Config`` holds: JSON knows only lists."""
+    return tuple(_tuples(x) for x in v) if isinstance(v, (list, tuple)) else v
 
 
 @dataclass(frozen=True)
@@ -31,20 +37,30 @@ class Config:
     surveys: tuple = ("ps1", "sdss", "ztf")
     extra_surveys: tuple = ()
     # weights
-    gaia_error_inflation: float = 1.14    # the paper's factor for Gaia BH27
+    gaia_error_inflation: float | None = None      # factor on the errors of Gaia's transits, which are a little too small ...
+                                          # (None: 1.05, and more for stars brighter than G = 15, see ``pipeline.gaia_error_factor``)
+    parallax_bias: float | None = -0.058  # mas; zero point taken off a Gaia parallax where the archive's own estimate for the star is not at
+                                          # hand (its usual value for faint stars, arXiv:2612.30798); None: parallaxes as Gaia gives them
     scale_min_controls: int = 30          # control measurements needed to rescale a survey's errors
     scale_min: float = 0.7
     scale_max: float = 3.0
     ground_sig_max_mas: float = 100.0
+    exposure_inflate_p: float | None = 0.01        # a survey exposure whose control stars scatter as chance gives less often than this gets its errors
+                                          # raised to match: they and the target are shifted together (None: none does)
     # period scan
-    p_min_d: float = 1000.0
-    p_max_d: float = 20000.0
-    n_period: int = 60
+    p_min_d: float | None = None          # orbits are looked for from this period on (None: 10 d, or 1 d for a star nearer than 500 pc) ...
+    p_max_d: float = 20000.0              # ... up to this one
+    p_grid_d: float = 1000.0              # from here on the best orbit at each of ...
+    n_period: int = 60                    # ... this many periods is fitted, starting from the best of a grid in eccentricity and phase
     e_grid: tuple = (0.0, 0.075, 0.15, 0.225, 0.3, 0.375, 0.45, 0.525, 0.6, 0.675, 0.75, 0.825, 0.9)
-    e_max: float = 0.949                  # local searches stop at this eccentricity; raise it with grid points up to it
+    e_max: float = 0.99                   # no orbit is tried beyond this eccentricity
     n_tau: int = 30
+    n_profile_iter: int = 60              # at most this many least-squares steps at each of those periods
+    n_cloud: int = 4000                   # orbits drawn about the minima, for the allowed ranges and the percentiles
     dchi2: float = 9.0                    # points within this of the best chi-squared count as allowed
-    clip_sigma: float = 4.0               # ground epochs beyond this of the first best fit are removed
+    clip_sigma: float = 4.0               # ground epochs beyond this of the first best fit are removed, and Gaia transits ...
+    gaia_clip_max: int = 3                # ... beyond this of Gaia's own best orbit, unless they are more than this many (0: none are)
+    night_clip_max: int = 3               # a survey night whose shared error the best orbit bends to follow is left out, up to this many (0: none is)
     survey_offset: bool = True            # give each survey a free offset from the Gaia frame for the target, with a prior ...
     offset_default: tuple = (("ps1", 3.5), ("sdss", 3.5), ("ztf", 3.5))   # ... of this width per coordinate (mas) unless measured:
     offset_min_stars: int = 15            # ... the control stars of the field set it when at least this many ...
@@ -53,14 +69,14 @@ class Config:
     set_inflate_p: float | None = 0.01    # a data set whose scatter about the best orbit chance gives less often than this ...
     set_inflate_min_points: int = 20      # ... and that has at least this many values gets its errors raised to match, ...
     set_inflate_max: float = 3.0          # ... by at most this factor (None for set_inflate_p: never)
-    n_cloud: int = 400
     n_allowed_keep: int = 300             # allowed solutions kept per scan for forecasts
-    n_profile_iter: int = 120             # local search steps in eccentricity and phase at each grid period
     # classification (mass function in solar masses)
     fm_candidate: float = 1.0
     fm_possible: float = 1.7
-    min_dchi2_orbit: float = 50.0
+    min_dchi2_orbit: float = 50.0         # gain over a single star that an orbit must have; more below 1000 d (``periodscan.needed_gain``)
     min_dof: int = 10                     # astrometric values a fit must have beyond its free parameters to be classed at all
+    orbit_scatter_max: float | None = 3.0          # an orbit about which Gaia's transits scatter by more than this many times their errors is none ...
+    scan_angle_min: float | None = 10.0   # ... nor is one below 1000 d that beats a signal tied to the scan angle by less than this in BIC
     # radial velocities (rvdata.py fetches them, joint.py fits them)
     use_rv: bool = True
     rv_min_points: int = 3                # fewer usable velocities than this are not fitted
@@ -71,7 +87,9 @@ class Config:
     rv_drop: tuple = ()                   # instruments to leave out
     rv_teff_max: float | None = 7000.0    # Gaia RVS transit velocities of hotter stars are not used (None: use all)
     rv_clip_sigma: float = 4.5            # velocities further than this from the best joint orbit are left out (at most a tenth)
-    rv_inflate_min_points: int = 8        # with at least this many velocities ...
+    rv_jitter_p: float | None = 0.01      # a scatter common to all velocities joins their errors where it makes positions and velocities more
+                                          # likely than chance does this often (None: the rule of 0.2.0, in the next three lines)
+    rv_inflate_min_points: int = 8        # with at least this many velocities (needed to leave one out as well) ...
     rv_inflate_p: float = 0.01            # ... whose chi-squared at the best joint orbit chance gives less often than this,
     rv_inflate_max: float = 5.0           # the velocity errors grow (by at most this factor) until the orbit fits them
     # errors shared by the exposures of a season (ZTF: about 2 mas, arXiv:2612.05617 appendix A.6)
@@ -104,5 +122,16 @@ class Config:
     ztf_cone_deg: float = 0.0945
     ztf_max_seeing: float = 3.0
 
-    def as_dict(self):
-        return asdict(self)
+    def as_dict(self) -> dict:
+        """The settings as plain JSON values, to be stored with a result."""
+        return json.loads(json.dumps(asdict(self), default=lambda v: v.tolist()))      # NumPy numbers and arrays have tolist
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Config:
+        """The settings that ``as_dict`` gave.
+
+        A name this version does not know is ignored and one that is absent takes its default, so that a result of
+        another version can still be read.
+        """
+        names = {f.name for f in fields(cls)}
+        return cls(**{k: _tuples(v) for k, v in d.items() if k in names})

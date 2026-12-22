@@ -16,7 +16,7 @@ from scipy.optimize import brentq, minimize
 from longarc.frames import par_factors
 from longarc.joint import line_of_sight
 from longarc.orbit import T_REF, OrbitModel, kepler_E, mass_function, campbell
-from longarc.pipeline import load_data
+from longarc.pipeline import load_fitted
 from longarc.workdir import Workdir, load_targets
 
 
@@ -155,9 +155,6 @@ if __name__ == '__main__':
     root = Path('work')
     target = load_targets('examples/dec2026_candidates.csv')['bh27']
     result = json.loads((root / 'bh27_result.json').read_text())
-    prep, joint = result['prep'], result['joint']
-    data = load_data('bh27', target, Workdir(root), images=prep['image_surveys'],
-                     scale=prep['scale'], floor=prep['floor'], offset=prep['offset'],
-                     drop=joint['dropped_keys'], inflate=joint['inflation'])
-    params = design(OrbitModel(*data), joint['best'], target)
+    data = load_fitted('bh27', target, Workdir(root), result)
+    params = design(OrbitModel(*data), result['joint']['best'], target)
     photometry(root, target, params)

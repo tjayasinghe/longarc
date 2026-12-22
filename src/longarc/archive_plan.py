@@ -94,13 +94,16 @@ def _replay(ranked, model, allowed, gaia, ground, ra, dec, cfg, trials, finalist
 
 
 def _archive_one(name, target, wd, cfg, epochs, measurements, trials=0, finalists=2):
-    """Recover the cached astrometry, optionally refit, then rank unused epochs."""
+    """Recover the cached astrometry, optionally refit, then rank unused epochs.
+
+    The settings are those of the saved fit; ``cfg`` serves for a result from before they were stored.
+    """
     from .adaptive import rank_epochs
     from .orbit import OrbitModel
-    from .periodscan import apply_inflation, scan_with_clipping
-    from .pipeline import load_data
+    from .periodscan import apply_inflation, leave_out, scan_with_clipping
+    from .pipeline import load_data, stored_config
 
-    res = json.loads(wd.path(name, "result.json").read_text())
+    res = json.loads(wd.path(name, "result.json").read_text()); cfg = stored_config(res, cfg)
     if int(res["source_id"]) != int(target["source_id"]):
         raise ValueError(f"{name}: source ID differs from the saved result")
     prep, fit = res["prep"], res["joint"]
@@ -112,11 +115,7 @@ def _archive_one(name, target, wd, cfg, epochs, measurements, trials=0, finalist
                   offset=prep.get("offset"), images=images)
     gaia, ground = load_data(name, target, wd, cfg, **kwargs)
     ra, dec = float(gaia.ra0.iloc[0]), float(gaia.dec0.iloc[0])
-    kept = ground
-    if ground is not None:
-        dropped = (ground.survey + ":" + ground.key).isin(fit.get("dropped_keys", []))
-        kept = ground.loc[~dropped].reset_index(drop=True)
-    model = OrbitModel(*apply_inflation(gaia, kept, fit.get("inflation")))
+    model = OrbitModel(*apply_inflation(*(leave_out(d, fit.get("dropped_keys")) for d in (gaia, ground)), fit.get("inflation")))
     best = fit["best"]
     chi = model.chi2(best["P_d"] / 365.25, best["e"], best["tau"])
     allowed = pd.read_csv(wd.path(name, "allowed.csv"))
@@ -134,7 +133,7 @@ def _archive_one(name, target, wd, cfg, epochs, measurements, trials=0, finalist
         # Recompute the error checks from the raw tables. Reusing the old
         # inflation or the old clip mask would double-count the first fit.
         refit, dropped, kept = scan_with_clipping(gaia, raw_ground, cfg)
-        model = OrbitModel(*apply_inflation(gaia, kept, refit.inflation))
+        model = OrbitModel(*apply_inflation(leave_out(gaia, dropped), kept, refit.inflation))
         allowed = refit.allowed
         summary = _summary(name, fit, refit, measured, dropped, cfg)
         epochs = epochs.loc[~epochs.id.isin(measured.id)]

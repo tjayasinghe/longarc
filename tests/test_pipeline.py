@@ -8,7 +8,7 @@ import pytest
 from longarc import Config, Workdir, classify, scan_with_clipping
 from longarc.inject import inject_orbit
 from longarc.pipeline import _summary, load_data, summarize, vet_target
-from synthetic import make_star
+from synthetic import make_star, write_field
 
 FAST = replace(Config(), n_period=40, n_tau=20, n_cloud=150)
 
@@ -38,6 +38,21 @@ def test_mean_catalogue_respects_configured_target_radius():
     relaxed = replace(FAST, match_target_mas=2500.)
     epochs, _ = tie_urat1(cat, target, refs, refs.iloc[0], np.zeros(5), relaxed)
     assert len(epochs) == 1
+
+
+def test_a_bad_exposure_counts_less(tmp_path):
+    """The errors of an exposure that shifts stars as bright as the target grow, also in a preparation made before its table said so."""
+    from longarc.frames import load_refs
+    from longarc.pipeline import prepare
+    wd = Workdir(tmp_path); target, cone = write_field(wd, "f", seed=2); refs, _ = load_refs(cone, target)
+    f = wd.path("f", "ps1_det.csv"); d = pd.read_csv(f); star = np.tile(cone.source_id, d.imageID.nunique())
+    d.loc[(d.imageID == 4) & np.isin(star, refs.source_id[refs.control]), "dec"] += 40.0 / 3.6e6; d.to_csv(f, index=False)
+    p = prepare("f", target, wd); sig = lambda **kw: load_data("f", target, wd, Config(**kw), scale=p["scale"], floor=p["floor"])[1].query("survey == 'ps1'").set_index("key").sig
+    now, before = sig(season_floor=False), sig(season_floor=False, exposure_inflate_p=None)
+    assert 2.0 < (now / before)["4"] < 6.0 and np.isclose(now / before, 1.0).sum() >= 10
+    t = wd.path("f", "ground_ps1.csv"); pd.read_csv(t).drop(columns=["ctrl_rms", "ctrl_p"]).to_csv(t, index=False)
+    assert np.allclose(sig(season_floor=False), now)
+    wd.path("f", "ctrl_ps1.csv").unlink(); assert np.allclose(sig(season_floor=False), before)      # a table put together elsewhere
 
 
 def test_refit_keeps_prepared_survey(tmp_path):
@@ -125,6 +140,7 @@ def test_a_stored_velocity_fit_is_reloaded_as_it_was_fitted():
     assert rv_as_fitted(rv, dict(rv=dict(best={}), rv_dropped=[], rv_inflation=1.0)) is rv
     assert rv_as_fitted(rv, dict(rv_dropped=["gaia:11"], rv_inflation=1.5)) is rv      # no stored velocity fit: nothing to follow
     assert rv_as_fitted(None, dict(rv=dict(best={}))) is None
+    assert np.allclose(rv_as_fitted(rv, dict(rv=dict(best={}), rv_dropped=[], rv_jitter=3.0, rv_inflation=1.0)).sig, np.hypot([2.0, 2.0, 4.0, 2.0], 3.0))
 
 
 def test_vetting_scans_gaia_with_velocities_on_the_errors_of_the_stored_fit(tmp_path, monkeypatch):
@@ -148,12 +164,12 @@ def test_vetting_scans_gaia_with_velocities_on_the_errors_of_the_stored_fit(tmp_
     seen = []
     real = pipeline.scan_rv
 
-    def spy(gaia, ground, rv, cfg):
+    def spy(gaia, ground, rv, cfg, **kw):
         if ground is None:
             seen.append(float(gaia.sig.median()))
-        return real(gaia, ground, rv, cfg)
+        return real(gaia, ground, rv, cfg, **kw)
 
     monkeypatch.setattr(pipeline, "scan_rv", spy)
     out = vet_target("t", target, wd, FAST)
     assert "gaia_rv_error" not in out and len(seen) == 1
-    assert seen[0] == pytest.approx(1.7 * FAST.gaia_error_inflation * float(gaia.sig.median()))
+    assert seen[0] == pytest.approx(1.7 * r["gaia_error_factor"] * float(gaia.sig.median()))

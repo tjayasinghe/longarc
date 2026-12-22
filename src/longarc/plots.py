@@ -59,19 +59,19 @@ def gaia_chunks(gaia, mod: OrbitModel, x, P, e, tau, n_chunks=8):
     return np.array(rows)
 
 
-def plot_target(name, target, wd: Workdir, cfg: Config = Config(), out=None, title=None, horizon_yr=3.0):
-    """Draw the figure for one scanned target and save it; returns the path."""
+def plot_target(name, target, wd: Workdir, cfg: Config | None = None, out=None, title=None, horizon_yr=3.0):
+    """Draw the figure for one scanned target and save it; returns the path.
+
+    It shows the data and settings of the stored fit unless ``cfg`` is given.
+    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from .pipeline import load_data, load_rv_table, rv_as_fitted
+    from .pipeline import load_fitted, load_rv_table, rv_as_fitted, stored_config
 
-    r = json.loads(wd.path(name, "result.json").read_text()); p = r["prep"]
-    from dataclasses import replace
-    cfg = replace(cfg, image_surveys=tuple(p.get("image_surveys", []))) if not cfg.image_surveys else cfg
+    r = json.loads(wd.path(name, "result.json").read_text()); cfg = stored_config(r) if cfg is None else cfg
     fit = r.get("rv") or r["joint"]; b = fit["best"]; P, e, tau = b["P_d"] / 365.25, b["e"], b["tau"]
-    gaia, ground = load_data(name, target, wd, cfg, scale=p.get("scale"), floor=p.get("floor"), offset=p.get("offset"), drop=fit.get("dropped_keys"),
-                             inflate=fit.get("inflation"))
+    gaia, ground = load_fitted(name, target, wd, r, cfg)
     rv = rv_as_fitted(load_rv_table(name, wd, cfg), r) if r.get("rv") else None
     mod = JointModel(gaia, ground, rv); _, x = mod.fit(P, e, tau)
     now = now_jyear()
@@ -116,14 +116,18 @@ def plot_target(name, target, wd: Workdir, cfg: Config = Config(), out=None, tit
         a.xaxis.set_major_locator(MaxNLocator(nbins=7, integer=True))
     a = ax[1, 0]                                           # period scan
     curves = [("scan_gaia.csv", "Gaia alone", BLUE, "--"), ("scan.csv", "Gaia + surveys", ORANGE, "-"), ("scan_rv.csv", "+ velocities", GREEN, "-")]
+    top, first = 60.0, np.inf
     for fn, lab, col, ls in curves:
         f = wd.path(name, fn)
         if f.exists():
-            c = pd.read_csv(f); y = c.chi2 - c.chi2.min()
+            c = pd.read_csv(f); y = c.chi2 - c.chi2.min(); first = min(first, float(c.P_d[y < top].min()))
             a.plot(c.P_d / 365.25, y, color=col, lw=1.8, ls=ls, label=lab)
     a.axhline(cfg.dchi2, color=MUTED, lw=0.9, ls=":", label="limit of allowed fits")
-    a.set_xscale("log"); a.set_ylim(0, 60); a.set_xlabel("Trial period (yr)"); a.set_ylabel("Chi-squared above best fit")
-    a.set_xticks([3, 5, 10, 20, 30, 50]); a.set_xticklabels(["3", "5", "10", "20", "30", "50"])
+    # short periods are shown only where an orbit there comes into the panel
+    lo = min(cfg.p_grid_d, 0.8 * first) / 365.25; hi = cfg.p_max_d / 365.25
+    ticks = [k for k in ([3, 5, 10, 20, 30, 50] if lo > 1 else [0.003, 0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30]) if lo <= k <= hi]
+    a.set_xscale("log"); a.set_xlim(lo * 0.93, hi * 1.07); a.set_ylim(0, top); a.set_xlabel("Trial period (yr)"); a.set_ylabel("Chi-squared above best fit")
+    a.set_xticks(ticks); a.set_xticklabels(["%g" % k for k in ticks])
     a.xaxis.set_minor_formatter(NullFormatter()); a.legend(loc="upper right", fontsize=8)
     a.set_title("c. Period scan", loc="left", fontsize=9, color=INK)
 

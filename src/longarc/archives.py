@@ -29,7 +29,7 @@ PS1_DET = "https://catalogs.mast.stsci.edu/api/v0.1/panstarrs/dr2/detection.csv?
 ZTF_SEARCH = "https://irsa.ipac.caltech.edu/ibe/search/ztf/products/sci?POS=%.6f,%.6f&ct=csv&COLUMNS=field,ccdid,qid,filtercode,obsjd,filefracday,seeing,airmass,maglimit,infobits"
 ZTF_PSFCAT = "https://irsa.ipac.caltech.edu/ibe/data/ztf/products/sci/%s/%s/%s/ztf_%s_%06d_%s_c%02d_o_q%d_psfcat.fits"
 CONE_COLUMNS = ("source_id, ra, dec, ra_error, dec_error, parallax, parallax_error, pmra, pmra_error, pmdec, pmdec_error, "
-                "phot_g_mean_mag, bp_rp, ruwe, ipd_frac_multi_peak")
+                "phot_g_mean_mag, bp_rp, ruwe, ipd_frac_multi_peak, tentative_parallax_bias")
 SDSS_COLUMNS = "objid, ra, dec, raerr, decerr, mjd, run, camcol, field, type, clean, psfmag_g, psfmag_r, psfmag_i, psfmagerr_r, nobserve, ndetect, flags"
 PS1_KEEP = ["objID", "detectID", "filterID", "imageID", "obsTime", "ra", "dec", "raErr", "decErr", "psfFlux", "psfQfPerfect",
             "infoFlag", "infoFlag2", "infoFlag3", "airMass"]

@@ -56,7 +56,7 @@ def test_archive_replays_saved_scan_and_refits_only_measured_rows(tmp_path, monk
     g, q = load_data("t", target, wd, cfg)
     fit, dropped, kept = scan_with_clipping(g, q, cfg)
     assert dropped
-    saved = json.dumps(dict(source_id=11, prep={}, surveys=["ps1", "ztf"], joint=_summary(fit, kept, dropped)))
+    saved = json.dumps(dict(source_id=11, config=cfg.as_dict(), prep={}, surveys=["ps1", "ztf"], joint=_summary(fit, kept, dropped)))
     wd.path("t", "result.json").write_text(saved)
     fit.allowed.to_csv(wd.path("t", "allowed.csv"), index=False)
     epochs = tmp_path / "epochs.csv"
@@ -123,10 +123,11 @@ def test_archive_ranks_epochs_for_a_target_scanned_on_gaia_alone(tmp_path):
     gaia, ground = make_star(n_ps1=3, n_ztf=0)
     gaia.assign(ra0=150., dec0=20.).to_csv(wd.path("t", "gaia_transits.csv"), index=False)
     ground.to_csv(wd.path("t", "ground_ps1.csv"), index=False)                         # tied, but too few to be used
-    g, none = load_data("t", target, wd, use=("gaia",))                                # as run_target scans such a target
+    cfg = Config(n_period=12, n_tau=6, n_cloud=30, e_grid=(0., .4), n_profile_iter=16)
+    g, none = load_data("t", target, wd, cfg, use=("gaia",))                           # as run_target scans such a target
     assert none is None
-    fit = scan(OrbitModel(g, None), Config(n_period=12, n_tau=6, n_cloud=30, e_grid=(0., .4), n_profile_iter=16))
-    saved = dict(source_id=11, prep=dict(epochs=dict(ps1=3)), surveys=["ps1", "sdss", "ztf"], joint=_summary(fit))
+    fit = scan(OrbitModel(g, None), cfg)
+    saved = dict(source_id=11, config=cfg.as_dict(), prep=dict(epochs=dict(ps1=3)), surveys=["ps1", "sdss", "ztf"], joint=_summary(fit))
     wd.path("t", "result.json").write_text(json.dumps(saved))
     fit.allowed.to_csv(wd.path("t", "allowed.csv"), index=False)
     epochs, out = tmp_path / "epochs.csv", tmp_path / "ranked.csv"

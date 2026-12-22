@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -13,34 +15,49 @@ from .config import Config
 from .workdir import Workdir, load_targets, shard
 
 
-def _common(p, targets=True):
-    if targets:
-        p.add_argument("targets", help="target list (CSV with source_id, ra, dec; or JSON)")
+def _common(p, inject=False):
+    """Options of the commands that prepare targets; ``inject`` leaves out those on downloads and on fetched velocities."""
+    p.add_argument("targets", help="target list (CSV with source_id, ra, dec; or JSON)")
     p.add_argument("--workdir", "-w", default="work", help="folder for downloads and results (default: work)")
     p.add_argument("--shard", default=None, metavar="i/n", help="do only the i-th of n disjoint shares of the list")
     p.add_argument("--jobs", "-j", type=int, default=1, help="targets handled at the same time")
     p.add_argument("--extra", nargs="*", default=[], choices=["ptf", "tmass", "urat1", "ucac4", "nsc"], help="optional surveys to add to the fit")
     p.add_argument("--gp", action="store_true", help="remove a smooth turbulence field from each exposure (Gaussian process)")
-    p.add_argument("--irsa-connections", type=int, default=None, metavar="N",
-                   help="ZTF catalogue downloads open at once, over all targets (default 6; IRSA refuses a client that opens too many)")
-    _fit_options(p)
+    if not inject:
+        p.add_argument("--irsa-connections", type=int, default=None, metavar="N",
+                       help="ZTF catalogue downloads open at once, over all targets (default 6; IRSA refuses a client that opens too many)")
+    _fit_options(p, inject)
 
 
-def _fit_options(p):
-    p.add_argument("--images", nargs="*", default=[], choices=["ps1", "sdss", "ztf"], metavar="SURVEY",
-                   help="use positions measured on the images for these surveys where 'longarc images' has made them (ps1 sdss ztf)")
-    p.add_argument("--no-rv", action="store_true", help="leave radial velocities out of the fit even where 'longarc rv' has fetched them")
+def _fit_options(p, inject=False, stored=False):
+    """Options of a fit.  The commands that start from a ``stored`` fit take its settings and change only what is given here."""
+    if stored:
+        p = p.add_argument_group("settings", "The surveys and settings are those of the stored fit; these options change them.")
+    p.add_argument("--images", nargs="*", default=None, choices=["ps1", "sdss", "ztf"], metavar="SURVEY",
+                   help="use positions measured on the images for these surveys where 'longarc images' has made them (ps1 sdss ztf)"
+                        + ("; without a name: catalogue positions" if stored else ""))
+    if not inject:
+        p.add_argument("--no-rv", action="store_true", help="leave radial velocities out of the fit even where 'longarc rv' has fetched them")
     p.add_argument("--no-season-floor", action="store_true", help="do not add the error shared by the exposures of a season")
 
 
-def _config(a):
-    from dataclasses import replace
-    cfg = replace(Config(), extra_surveys=tuple(getattr(a, "extra", []) or ()), frame_model="gp" if getattr(a, "gp", False) else "linear",
-                  image_surveys=tuple(getattr(a, "images", []) or ()), use_rv=not getattr(a, "no_rv", False),
-                  season_floor=not getattr(a, "no_season_floor", False))
-    if getattr(a, "irsa_connections", None):
-        cfg = replace(cfg, irsa_connections=a.irsa_connections)
-    return cfg
+def _config(a, cfg=None):
+    """The settings ``cfg`` (default: the default ones) with the options given on the command line in their place."""
+    given = lambda k: getattr(a, k, None)
+    new = {}
+    if given("extra"):
+        new["extra_surveys"] = tuple(a.extra)
+    if given("images") is not None:                       # an empty list asks for catalogue positions
+        new["image_surveys"] = tuple(a.images)
+    if given("gp"):
+        new["frame_model"] = "gp"
+    if given("no_rv"):
+        new["use_rv"] = False
+    if given("no_season_floor"):
+        new["season_floor"] = False
+    if given("irsa_connections"):
+        new["irsa_connections"] = a.irsa_connections
+    return replace(cfg or Config(), **new)
 
 
 def cmd_catalog(a):
@@ -151,12 +168,14 @@ def cmd_forecast(a):
 
 
 def cmd_plot(a):
+    from .pipeline import stored_config
     from .plots import plot_target
-    targets, wd, cfg = load_targets(a.targets), Workdir(a.workdir), _config(a)
+    targets, wd = load_targets(a.targets), Workdir(a.workdir)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     for n in [k for k in targets if not a.only or k in a.only]:
-        if wd.has(n, "result.json"):
-            f = plot_target(n, targets[n], wd, cfg, out / ("orbit_%s.png" % n)); print(f, flush=True)
+        r = json.loads(wd.path(n, "result.json").read_text()) if wd.has(n, "result.json") else {}
+        if r.get("joint"):
+            f = plot_target(n, targets[n], wd, _config(a, stored_config(r)), out / ("orbit_%s.png" % n)); print(f, flush=True)
 
 
 def cmd_summarize(a):
@@ -166,41 +185,56 @@ def cmd_summarize(a):
     print("%d rows written to %s; classes: %s" % (len(t), a.out, t.get("class_scan", pd.Series(dtype=str)).value_counts().to_dict()))
 
 
-def cmd_inject(a):
-    from .pipeline import injection_row, setup_single
+def _inject_field(job):
+    """Every injection into the control star of one field: ``(name of the star or None, rows, messages)``."""
     from .inject import injection_seed, inclination_cosine
-    targets, wd, cfg = load_targets(a.targets), Workdir(a.workdir), Config()
+    from .pipeline import SURVEYS, injection_row, setup_single
+    field, target, cfg, a = job
+    wd = Workdir(a.workdir); rows = []
+    absent = [sv for sv in cfg.extra_surveys if not wd.has(field, SURVEYS[sv][1])]
+    notes = ["%s: no %s data; 'longarc download --extra' fetches them" % (field, " or ".join(absent))] if absent else []
+    s = setup_single(field, target, wd, cfg)
+    if s is None:
+        return None, rows, notes + ["%s: no matched single star" % field]
+    name, single = s
+    cases = [(None, None)] + [(m, p) for m in a.masses for p in a.periods]
+    sid = single["source_id"]
+    for m2, p in cases:
+        for trial in range(a.trials if m2 is not None else 1):
+            sd = injection_seed(sid, m2, p, trial, a.seed)
+            ci = inclination_cosine(sid, m2, p, trial, a.trials, a.seed) if m2 is not None else None
+            for plan in a.rv:
+                try:
+                    row = injection_row(name, single, wd, cfg, m2=m2, period_yr=p, seed=sd,
+                                        trial=trial, trials=a.trials, cosi=ci,
+                                        rv=None if plan == "none" else plan, sig_gaia=a.rv_sigma)
+                    rows.append(dict(field=field, **row))
+                except Exception as ex:
+                    notes.append(f"{name} {m2} {p} {plan} trial {trial}: {ex}")
+    return name, rows, notes
+
+
+def cmd_inject(a):
+    targets, wd, cfg = load_targets(a.targets), Workdir(a.workdir), _config(a)
     if a.trials < 1:
         raise ValueError("--trials must be positive")
     fields = [n for n in shard(list(targets), a.shard) if wd.has(n, "dl.json")][:a.fields]
+    work = [(field, targets[field], cfg, a) for field in fields]
     rows = []
-    for k, field in enumerate(fields):
-        s = setup_single(field, targets[field], wd, cfg)
-        if s is None:
-            print("%s: no matched single star" % field); continue
-        name, single = s
-        cases = [(None, None)] + [(m, p) for m in a.masses for p in a.periods]
-        sid = single["source_id"]
-        for m2, p in cases:
-            for trial in range(a.trials if m2 is not None else 1):
-                sd = injection_seed(sid, m2, p, trial, a.seed)
-                ci = inclination_cosine(sid, m2, p, trial, a.trials, a.seed) if m2 is not None else None
-                for plan in a.rv:
-                    try:
-                        row = injection_row(name, single, wd, cfg, m2=m2, period_yr=p, seed=sd,
-                                            trial=trial, trials=a.trials, cosi=ci,
-                                            rv=None if plan == "none" else plan, sig_gaia=a.rv_sigma)
-                        rows.append(dict(field=field, **row))
-                    except Exception as ex:
-                        print(f"{name} {m2} {p} {plan} trial {trial}: {ex}")
-        pd.DataFrame(rows).to_csv(a.out, index=False)
-        print("%d/%d %s done" % (k + 1, len(fields), name), flush=True)
+    with ProcessPoolExecutor(a.jobs) if a.jobs > 1 else nullcontext() as pool:
+        # in the order of the list whatever the number of jobs, so that the table does not depend on it
+        for k, (name, new, notes) in enumerate((pool.map if pool else map)(_inject_field, work), 1):
+            rows += new
+            for note in notes:
+                print(note, flush=True)
+            if name is not None:
+                pd.DataFrame(rows).to_csv(a.out, index=False)
+                print("%d/%d %s done" % (k, len(fields), name), flush=True)
 
 
 def cmd_vet(a):
-    from dataclasses import replace
-    from .pipeline import vet_target
-    targets, wd, cfg = load_targets(a.targets), Workdir(a.workdir), _config(a)
+    from .pipeline import stored_config, vet_target
+    targets, wd = load_targets(a.targets), Workdir(a.workdir)
     rows = []
     for n in shard(list(targets), a.shard):
         f = wd.path(n, "result.json")
@@ -208,27 +242,27 @@ def cmd_vet(a):
             continue
         r = json.loads(f.read_text())
         if r.get("class_scan") in a.classes or r.get("class_final") in a.classes:
-            c = replace(cfg, image_surveys=tuple(r.get("prep", {}).get("image_surveys", []))) if not cfg.image_surveys else cfg
-            rows.append(vet_target(n, targets[n], wd, c)); print("%s: %s" % (n, rows[-1]["flags"] or "no flags"), flush=True)
+            rows.append(vet_target(n, targets[n], wd, _config(a, stored_config(r)))); print("%s: %s" % (n, rows[-1]["flags"] or "no flags"), flush=True)
     pd.DataFrame(rows).to_csv(a.out, index=False)
     print("%d targets vetted, written to %s" % (len(rows), a.out))
 
 
 def cmd_mcmc(a):
     from .mcmc import run_mcmc
-    from .pipeline import load_data, prepare
-    from .pipeline import load_rv_table, rv_as_fitted
-    targets, wd, cfg = load_targets(a.targets), Workdir(a.workdir), _config(a)
-    p = prepare(a.name, targets[a.name], wd, cfg)
-    res = wd.path(a.name, "result.json")
-    result = json.loads(res.read_text()) if res.exists() else {}
-    fit = result.get("joint", {})
-    gaia, ground = load_data(a.name, targets[a.name], wd, cfg, scale=p.get("scale"), floor=p.get("floor"), offset=p.get("offset"), drop=fit.get("dropped_keys"),
-                             inflate=fit.get("inflation"))
-    rv = rv_as_fitted(load_rv_table(a.name, wd, cfg), result)   # without the scan's outliers, with its raised errors
+    from .pipeline import finished_result, load_data, load_fitted, load_rv_table, prepare, rv_as_fitted, stored_config
+    target, wd = load_targets(a.targets)[a.name], Workdir(a.workdir)
+    result = finished_result(wd, a.name) or {}
+    if result:                                            # the positions as the scan left them: without its outliers, with its raised errors
+        cfg = _config(a, stored_config(result)); gaia, ground = load_fitted(a.name, target, wd, result, cfg)
+    else:
+        cfg = _config(a); p = prepare(a.name, target, wd, cfg)
+        gaia, ground = load_data(a.name, target, wd, cfg, scale=p.get("scale"), floor=p.get("floor"), offset=p.get("offset"))
+    rv = rv_as_fitted(load_rv_table(a.name, wd, cfg), result)   # the same for the velocities
     s = run_mcmc(gaia, ground, cfg, n_steps=a.steps, rv=rv)
     s.to_csv(wd.path(a.name, "samples_rv.csv" if rv is not None else "samples.csv"), index=False)
-    print("%d velocities in the fit" % (0 if rv is None else len(rv)))
+    used = {} if ground is None else ground.survey.value_counts().to_dict()
+    print("in the fit: %d Gaia transits, positions from %s, %d velocities" % (
+        len(gaia), ", ".join("%s (%d)" % kv for kv in used.items()) or "no survey", 0 if rv is None else len(rv)))
     print(s[["P_d", "e", "a0", "incl", "parallax", "fm", "K"]].describe(percentiles=[0.16, 0.5, 0.84]).loc[["16%", "50%", "84%"]].to_string())
 
 
@@ -267,12 +301,12 @@ def main(argv=None):
     p.add_argument("--sigma", type=float, default=1.0, help="error of one new spectrum in km/s (default 1)"); p.set_defaults(func=cmd_forecast)
     p = sub.add_parser("plot", help="orbit figure per target: positions, period scan and velocities (needs matplotlib)")
     p.add_argument("targets"); p.add_argument("--workdir", "-w", default="work"); p.add_argument("--out", default="figures")
-    p.add_argument("--only", nargs="*", default=[], metavar="NAME"); _fit_options(p); p.set_defaults(func=cmd_plot)
+    p.add_argument("--only", nargs="*", default=[], metavar="NAME"); _fit_options(p, stored=True); p.set_defaults(func=cmd_plot)
     p = sub.add_parser("summarize", help="collect the results into one table")
     p.add_argument("targets"); p.add_argument("--workdir", "-w", default="work"); p.add_argument("--out", default="results.csv")
     p.set_defaults(func=cmd_summarize)
     p = sub.add_parser("inject", help="recovery test: add black-hole orbits to single stars near downloaded targets")
-    _common(p); p.add_argument("--fields", type=int, default=20); p.add_argument("--out", default="injection_tests.csv")
+    _common(p, inject=True); p.add_argument("--fields", type=int, default=20); p.add_argument("--out", default="injection_tests.csv")
     p.add_argument("--seed", type=int, default=0, help="master seed, independent of field and shard order")
     p.add_argument("--trials", type=int, default=1, help="inclination strata per star, mass and period")
     p.add_argument("--masses", type=float, nargs="+", default=[5.0, 10.0]); p.add_argument("--periods", type=float, nargs="+", default=[10.0, 20.0, 30.0])
@@ -283,10 +317,10 @@ def main(argv=None):
     p = sub.add_parser("vet", help="repeat the scan without each survey and list warning flags, for the classes given")
     p.add_argument("targets"); p.add_argument("--workdir", "-w", default="work"); p.add_argument("--shard", default=None, metavar="i/n")
     p.add_argument("--classes", nargs="+", default=["candidate", "possible"]); p.add_argument("--out", default="vetting.csv")
-    _fit_options(p); p.set_defaults(func=cmd_vet)
+    _fit_options(p, stored=True); p.set_defaults(func=cmd_vet)
     p = sub.add_parser("mcmc", help="posterior samples for one target whose period is closed")
     p.add_argument("name"); p.add_argument("targets"); p.add_argument("--workdir", "-w", default="work"); p.add_argument("--steps", type=int, default=3000)
-    _fit_options(p); p.set_defaults(func=cmd_mcmc)
+    _fit_options(p, stored=True); p.set_defaults(func=cmd_mcmc)
     a = ap.parse_args(argv)
     a.func(a)
 

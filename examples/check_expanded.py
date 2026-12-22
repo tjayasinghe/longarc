@@ -18,7 +18,7 @@ def check(job):
     extras = [sv for sv in config["extra"] if omit not in ("all", sv)]
     cfg = settings(config["images"], extras)
     if resolution in ("dense", "wide"):
-        cfg = replace(cfg, n_period=100, n_tau=48, n_cloud=1000)
+        cfg = replace(cfg, n_period=100, n_tau=48, n_cloud=10000)
     if resolution == "wide":
         cfg = replace(cfg, p_max_d=50000.)
     with TemporaryDirectory(dir=NEW) as root:

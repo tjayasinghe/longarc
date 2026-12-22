@@ -7,8 +7,16 @@ that DR4 covers.
 Gaia alone leaves such orbits open: many periods fit, and with them many companion masses. Survey positions
 from 2000 to 2026 are a hundred times less precise but span four to five times longer, and that is often
 enough to pin the period. The method follows El-Badry, "A magnetic white dwarf merger product orbiting the
-nearest known black hole" ([arXiv:2612.05617](https://arxiv.org/abs/2612.05617)), which did this for one
-star, Gaia BH27. This package does it for a list.
+nearest known black hole" ([arXiv:2612.05617v1](https://arxiv.org/abs/2612.05617v1)), which did this for one
+star, Gaia BH27. This package does it for a list. "The paper" below is version 1 of that preprint, of 3 December
+2026. Its author withdrew it on 7 December, "temporarily", to consult collaborators.
+
+The orbits are fitted along the lines of the OpenOrbit catalogue (El-Badry et al. 2026,
+[arXiv:2612.30798](https://arxiv.org/abs/2612.30798)). For all 45 black hole candidates in its tables the two give the
+same orbits: see [the comparison](docs/orbit_fit_comparison.md).
+
+**To try it without downloads**, fit the data of Gaia BH27 that come with the repository:
+[examples/README.md](examples/README.md).
 
 Three things go beyond the paper:
 
@@ -58,7 +66,7 @@ For the stars worth a closer look (a short list: this is slower and downloads im
 longarc rv shortlist.csv --workdir work                              # Gaia RVS transits and survey velocities
 longarc images shortlist.csv --workdir work --surveys ps1 sdss ztf   # download images, measure every star on them
 longarc run shortlist.csv --workdir work --no-download --force --images ps1 sdss ztf
-longarc vet shortlist.csv --workdir work --out vetting.csv --images ps1 sdss ztf
+longarc vet shortlist.csv --workdir work --out vetting.csv
 longarc forecast shortlist.csv --workdir work --out forecast.csv     # what would a spectrum now decide?
 longarc plot shortlist.csv --workdir work --out figures              # one orbit figure per star
 ```
@@ -68,17 +76,23 @@ only for the surveys named after `--images`. New spectra of your own go in `work
 columns `bjd` (or `t` in Julian years), `rv`, `sig` in km/s and optionally `inst`; run `longarc rv` again to
 merge them. `--only NAME ...` restricts `run`, `images` and `plot` to some targets.
 
-Options for `download`, `run` and `topup`:
+Options for `download`, `run` and `topup` (`inject` takes the first two as well):
 
 - `--extra ptf tmass urat1 ucac4 nsc` adds optional surveys to the fit (see "Optional surveys" below).
 - `--gp` removes a smooth turbulence field from each exposure with a Gaussian process, after the linear tie.
 - `--irsa-connections N` caps the ZTF catalogue downloads open at once, over all targets (default 6).
 
-Options for `run`, `vet`, `mcmc` and `plot`:
+Options for `run`, `vet`, `mcmc` and `plot` (`inject` takes all but `--no-rv`):
 
 - `--images ps1 sdss ztf` uses positions measured on the images for those surveys where `longarc images` has
   made them.
 - `--no-rv` leaves velocities out of the fit; `--no-season-floor` drops the error shared by a season's exposures.
+
+`result.json` records the settings of a fit and the version of longarc that made it. `vet`, `mcmc` and `plot`
+start from those settings, so the options of `run` need not be given again. An option given to them replaces the
+stored one, and `--images` without a name goes back to catalogue positions. For a result of version 0.2.0 or
+earlier, which recorded no settings, they use the settings of that version, so that it is still checked and drawn
+as it was fitted. `run` leaves a finished target alone whatever its options are; `--force` fits it again.
 
 One step of the paper was tried and left off: an offset linear in Gaia colour fitted to the reference stars
 of each ZTF exposure (`Config.colour_terms = ("ztf",)`). On five fields it did not lower the scatter of the
@@ -113,14 +127,16 @@ uses predictive dispersion. Scores are local to each target. Optional replays si
 two full scans per trial per finalist. Supplying measurements refits the astrometry, reports clipped
 measurements and reranks the remaining dates. These commands leave the original scans untouched.
 
-`longarc inject` accepts `--seed` and `--trials`. The seed depends on the exact control-star ID, mass, period,
+`longarc inject` fits with the options given to it, handles `--jobs` fields at a time (its table does not depend on
+their number), and accepts `--seed` and `--trials`. The seed depends on the exact control-star ID, mass, period,
 trial and master seed. Each mass and period samples one point per stratum of absolute cos(inclination)
 with balanced signs for even trial counts. Plans share the orbit and each star has one null per plan.
 
 ### Parallel runs
 
 Every step writes its output beside its input and skips work that is already done, so a run can be stopped
-and started again. There are two ways to spread it out, and they combine:
+and started again. A target whose fit failed is not done: `run` says how many failed, and the same command tries
+them again. There are two ways to spread a run out, and they combine:
 
 - `--jobs N` handles N targets at once on one machine. Downloads dominate, so N can exceed the number of
   cores. The Gaia archive and MAST have been happy with 3.
@@ -149,14 +165,23 @@ connections from one.
    face-on orbit has period 2 pi g / j and size g^3 / j^2; these are rough proxies used only to rank.
 2. **Downloads** (`archives.py`). Gaia epoch astrometry of the target; Gaia sources within 5.5 arcmin as
    reference stars; SDSS, Pan-STARRS1 single-epoch detections and up to 300 ZTF exposure catalogues.
-3. **Gaia transits** (`gaia_epoch.py`). One along-scan offset per transit from the per-CCD values.
+3. **Gaia transits** (`gaia_epoch.py`). One along-scan offset per transit from the per-CCD values. Their errors
+   are a little too small and are multiplied by 1.05, the median factor found for OpenOrbit, or for brighter stars
+   by 1.09 (G = 12 to 15) and 1.17 (brighter than 12), found from 252 random stars. The zero point of Gaia's
+   parallaxes is taken off: the archive's own estimate for the star (`tentative_parallax_bias`), or -0.058 mas
+   where a download from before this was asked for does not have it.
 4. **Frame tie** (`frames.py`). Each survey exposure is tied to Gaia with a six-parameter linear transform
    fitted to reference stars (RUWE < 1.4, 13.5 < G < 19.5, weighted towards the target, four passes of
    3-sigma clipping). Control stars as bright as the target are held out to check the errors: their scatter
    sets the error scale of a survey, and the scatter of their seasonal means sets an error that all exposures
    of a season share (the seasonal floor; 2 mas is assumed for ZTF where the control stars are too faint to
    measure it, 2.7 mas for Pan-STARRS1 with its bands taken together). Without the floor, 300 ZTF exposures
-   count as 300 independent positions, which they are not. The tie removes what the stars of an exposure
+   count as 300 independent positions, which they are not. An exposure whose control stars scatter more than
+   chance gives once in a hundred gets its errors raised to match (`frames.exposure_spread`): the target is
+   shifted with them. The worst are some Pan-STARRS1 exposures from before 3 May 2011. Until then the camera
+   moved bright stars along the rows of some detectors, by up to 0.25 arcsec (Magnier et al. 2020,
+   [arXiv:1612.05242](https://arxiv.org/abs/1612.05242)); the survey corrected for it, but shifts of up to
+   90 mas are left in the exposures used here. The tie removes what the stars of an exposure
    share; what is particular to one star and the same in all its exposures stays. Over 17 fields the mean
    position of a control star in Pan-STARRS1 or ZTF was off its Gaia prediction by 3.5 mas per coordinate
    beyond its error of 2 to 3 mas (`frames.offset_floor`), so the orbit fit gives the target one free offset
@@ -165,18 +190,42 @@ connections from one.
 5. **Orbit model** (`orbit.py`). Period, eccentricity and phase are the only non-linear parameters; position,
    proper motion, parallax, the Thiele-Innes constants, a refraction term per band and the offset of each
    survey are solved linearly.
-6. **Period scan** (`periodscan.py`). Chi-squared on a grid of the three non-linear parameters, refined near
-   the minimum. Every point within 9 of the best chi-squared is "allowed". The scan reports the allowed
-   range of period and of the astrometric mass function (a0 / parallax)^3 / P^2. Before the full scan,
-   ground epochs more than 4 sigma from a first fit are removed, and the errors of a data set whose scatter
-   the best orbit does not explain (chance below 1 per cent) are raised to match (`set_inflation`): Gaia
-   against its own best orbit, each survey against the joint one. The factors are in the result
-   (`inflation`) and `vet` lists them.
+6. **Period scan** (`periodscan.py`, `search.py`). Orbits are looked for at periods from 10 d (1 d for a star
+   nearer than 500 pc) to 20,000 d and at eccentricities up to 0.99: circular ones at every period that the data
+   can tell from the next, eccentric ones at the periods that look best, then least squares from the best of
+   these. From 1000 d on the best orbit is also fitted at each of a row of periods, which is the curve in
+   `scan.csv`. Several thousand orbits are then drawn about the minima. Every orbit within 9 of the best
+   chi-squared is "allowed", and the scan reports the allowed range of period and of the astrometric mass
+   function (a0 / parallax)^3 / P^2. The draws also give percentiles of each quantity (`P_16_d`, `P_50_d`,
+   `P_84_d`, `fm_16`, ... in `results.csv`) for a prior uniform in frequency, eccentricity and phase, the choice
+   of OpenOrbit; `longarc mcmc` samples the same posterior with emcee.
+
+   Before the full scan these are left out: up to three Gaia transits more than 4 sigma from Gaia's own best
+   orbit (none if there are more: the orbit is then the wrong model); survey epochs more than 4 sigma from the
+   joint orbit; and whole survey nights, up to three, whose exposures share an error that the joint orbit bends to
+   follow. The errors of a data set whose scatter the best orbit does not explain (chance below 1 per cent) are
+   raised to match (`set_inflation`), by three times at most: Gaia against its own best orbit, each survey against
+   the joint one. The factors are in the result (`inflation`) and `vet` lists them. `vet` also warns where a signal
+   tied to Gaia's scan angle, such as that of a close pair, fits the transits about as well as an orbit
+   (`scan_angle_dbic` below 10).
 7. **Classes** (`periodscan.classify`). `candidate`: lowest allowed mass function at least 1 Msun.
    `possible`: only the best fit is at least 1.7 Msun. `unresolved`: below that, but the period is open.
-   `ordinary`: below that with a bounded period. `no orbit`: no significant orbit, or too few positions to
-   tell (fewer than 10 astrometric values beyond the fit's free parameters, 12 for Gaia alone; the result's
-   `errors` then say so).
+   `ordinary`: below that with a bounded period. `no orbit`: none that can be relied on.
+
+   An orbit counts if it gains at least 50 in chi-squared over a single star. Below 1000 d the search tries many
+   more separate orbits, so more is asked there (`periodscan.needed_gain`: 59 for a circular orbit of 10 d, 72 for
+   one of 16 d with e = 0.99), and with velocities the positions must show an orbit by themselves. Three more
+   reasons for `no orbit` are named in the result's `errors`:
+   - Too few positions to tell: fewer than 10 astrometric values beyond the free parameters of the fit (12 for
+     Gaia alone).
+   - Gaia's transits scatter about their best orbit by more than three times their errors (`gaia_scatter`).
+   - An orbit of less than 1000 d explains the transits hardly better than a signal tied to the scan angle
+     (`scan_angle_dbic` below 10).
+
+   The last two stop close pairs, third stars and galaxies (`periodscan.other_signal`). An orbit can always be
+   bent to follow part of what these do to the transits, and the mass function is then often absurdly large. Of
+   400 simulated stars with a close neighbour, 274 were `candidate` or `possible` without these two rules, and
+   none is with them. They cost one of 902 correct orbits of 10 to 1000 d.
 8. **Masses** (`masses.py`). Companion mass from the mass function for a dark companion; M-dwarf primary
    masses from Mann et al. (2019, [doi:10.3847/1538-4357/aaf3bc](https://doi.org/10.3847/1538-4357/aaf3bc)).
 9. **Injection tests** (`inject.py`). Black-hole orbits added to the real data of single stars near the
@@ -186,7 +235,10 @@ connections from one.
 11. **Image positions** (`imaging.py`). See "Positions from the images" below.
 12. **Forecast and figures** (`forecast.py`, `plots.py`).
 
-All tunable numbers are in `config.py`.
+The settings of a fit are the fields of `Config` in `config.py`. The command line offers the few options above; from
+Python, give your own to `run_target` or `run_many` in `longarc.pipeline`, for example `Config(p_max_d=30000)`.
+Numbers that belong to the image measurements or to the velocity archives are at the top of `imaging.py` and
+`rvdata.py`.
 
 ### Radial velocities
 
@@ -201,9 +253,10 @@ v(t)   = gamma + 4.7405 km/s * (C dX/dt + H dY/dt) / parallax
 with X, Y the usual elliptical rectangular coordinates and time in years. Only the sign (which node is the
 ascending one) and the systemic velocity gamma are new. `JointModel` (`joint.py`) therefore fits positions and
 velocities with the same parameters: the astrometric chi-squared reduces exactly to a quadratic in five numbers
-(parallax and the four constants), the velocity chi-squared is added, and a damped Gauss-Newton step with an
-analytic Jacobian finds the minimum for both signs at every point of the period grid. A scan with velocities
-costs two to three times one without.
+(parallax and the four constants), the velocity chi-squared is added, and damped Gauss-Newton steps with analytic
+derivatives find the minimum at every orbit tried. They start from the orbit of the positions alone, on both signs,
+and from orbits that match the velocities, since one start alone can end in the wrong minimum. A scan with
+velocities takes three to eight times as long as one without.
 
 Where the velocities come from (`rvdata.py`, `longarc rv`):
 
@@ -216,21 +269,32 @@ Where the velocities come from (`rvdata.py`, `longarc rv`):
   SEGUE, GALAH DR4, RAVE DR6, Gaia-ESO DR5.1, within 2 arcsec. Each archive may fail without stopping the rest.
 - **Your own.** `<name>_rv_user.csv`.
 
-What keeps a bad velocity from steering an orbit:
+What keeps velocities from steering an orbit where they should not:
 
+- Velocities refine an orbit that the positions show (`periodscan.positions_first`). The search with velocities
+  then starts at 1000 d, or just below the shortest period at which the positions alone have a minimum within 25
+  of their best. A few velocities can be fitted at many short periods by chance, so an orbit of less than 1000 d
+  that the positions do not show is classed `no orbit`, however well the velocities fit it: longarc is no tool
+  for finding spectroscopic binaries.
 - Each instrument has a zero-point prior (0.5 to 5 km/s, `rvdata.ZERO_POINTS`) that enters the fit as a
   shared error of its velocities, so two surveys that disagree by their known offset are not read as motion.
 - A velocity more than 4.5 errors from the best joint orbit is left out (at most a tenth of them) and the scan
   repeated: about one faint RVS transit in a hundred has its deepest minimum at a spurious velocity.
-- If the best joint orbit still does not explain the scatter (chi-squared that chance gives less than once in
-  a hundred), all velocity errors are raised until it does. `result.json` records both steps.
+- If no orbit that suits the positions explains the velocities, a scatter common to all of them joins their
+  errors in quadrature, as in the OpenOrbit paper: as much as makes positions and velocities together most
+  likely, and only where that beats none by more than chance gives once in a hundred (`rv_jitter`, in km/s).
+  A close third star is one reason. Without this rule, three or six velocities of such a star bent the orbit
+  until it fitted them: of 37 simulated stars the allowed range held the true mass function for 6, and 7 with a
+  mass function below 1 Msun became candidates. With it, these numbers are 32 and 1.
+- `result.json` records both steps, and `vet` flags them.
 - The fit assumes a dark companion. `rv_checks` tests that assumption: the predicted curve is multiplied by a
   free factor q and fitted. |q| = 1 is a dark companion, |q| > 1 means the photocentre orbit is smaller than
   the true one (companion light), q = 0 means no motion.
 - `rv_gain` is the chi-squared of the best astrometric orbit plus that of a constant velocity, minus the
   chi-squared of the best orbit fitted to both. `rv_verdict` in `results.csv` reads it: `confirms` (gain of 9
-  or more: the velocities vary as an allowed orbit predicts), `contradicts` (below -9: no orbit fits positions
-  and velocities together), `narrows` (the class or an end of the mass-function range moved), `no decision`.
+  or more: the velocities vary as an allowed orbit predicts), `contradicts` (below -9 before or after the errors
+  grew: no orbit fits positions and velocities together; the class then rests on the positions), `narrows` (the
+  class or an end of the mass-function range moved), `no decision`.
 - The same test is repeated on the transit curves themselves, with no Gaussian summary in between
   (`joint.curve_check`). Curves with several narrow minima gain a chi-squared of ten by chance once the
   systemic velocity is free, so the gain is judged against 400 random reassignments of the predicted
@@ -240,7 +304,7 @@ What keeps a bad velocity from steering an orbit:
 the astrometric class otherwise; `class_scan` always holds the astrometric one. `fm_final_lo` and
 `fm_final_hi` are the allowed mass-function range of that fit, and `dark_heavy_excluded` is true where even
 its upper end is below 1 Msun: an open period keeps such a star "unresolved", but no allowed orbit has a
-black hole.
+black hole. It is never true for `no orbit`.
 
 `longarc forecast` reads the allowed orbits of each star and gives, for the heavy ones (mass function at
 least 1 Msun) and the light ones separately, the range of |v(now) - mean v during Gaia| and of the change
@@ -281,8 +345,8 @@ were pulled towards the neighbour by 13 to 75 mas on average; image positions by
 with zero in every case. What remains: with a neighbour brighter than the star and closer than about
 3 arcsec, the mean is still unbiased on ZTF images but the scatter is about 110 mas.
 
-For Gaia BH27 this removes the bias of the catalogue fit: the period goes from 5705 d (5481 to 5942) to
-6004 d (5880 to 6126), against 5945 +/- 28 d in the paper. For two of three blend-flagged stars of the
+For Gaia BH27 this removes the bias of the catalogue fit: the period goes from 5697 d (5471 to 5942) to
+6017 d (5879 to 6158), against 5945 +/- 28 d in the paper. For two of three blend-flagged stars of the
 December 2026 short list it settled the case: upper limits of the mass function of 18 and 32 Msun with
 catalogue positions became 1.7 and 0.43 Msun. A neighbour need not be bright to matter: one 3.2 mag fainter
 at 2.2 arcsec pulled catalogue positions by 13 (Pan-STARRS1) and 19 mas (ZTF).
@@ -295,7 +359,7 @@ at 2.2 arcsec pulled catalogue positions by 13 (Pan-STARRS1) and 19 mas (ZTF).
 | `tmass` | 2MASS point sources, Gaia archive copy | one, 1997-2001 | 40-100 mas | little: one imprecise epoch |
 | `ucac4` | UCAC4, Gaia archive copy | one mean epoch near 2000, R < 16 | 20-100 mas | little |
 | `urat1` | URAT1, Gaia archive copy | one mean epoch 2012-2015, R < 18.5 | 5-15 mas | little: it falls just before Gaia starts |
-| `nsc` | NOIRLab Source Catalog DR2 single-exposure measurements (DECam, Mosaic-3, Bok), Data Lab TAP | 2012-2019 | about 7 mas quoted | untested: the service returned database errors while this was written |
+| `nsc` | NOIRLab Source Catalog DR2 single-exposure measurements (DECam, Mosaic-3, Bok), Data Lab TAP | 2012-2019 | about 7 mas quoted | precise positions, but in few fields: usable ones for 4 of 17 stars ([report](docs/expanded_search.md)). The service refuses the built-in query at present; `examples/fetch_nsc.py` has one that works |
 
 Mean-epoch catalogues enter as one position with no parallax factor. Measured on real targets: adding PTF
 moved a G = 13.6 star that had only ZTF epochs from `possible` (mass function 0.98-4.71 Msun) to `ordinary`
@@ -324,12 +388,13 @@ Everything for a target is named `<name>_<what>`, where the name is `s<source_id
 | `epoch.csv`, `gaia_cone.csv`, `sdss_cone.csv`, `ps1_det.csv`, `ztf_psf.csv.gz` | downloads |
 | `dl.json` | what was downloaded, with timings; its presence marks the download as done |
 | `ptf_src.csv.gz`, `tmass.csv`, `urat1.csv`, `ucac4.csv`, `nsc_meas.csv.gz`, `dlx.json` | optional surveys (`--extra`) |
-| `gaia_transits.csv` | one row per Gaia transit |
+| `gaia_transits.csv` | one row per Gaia transit; `parallax_bias` is the archive's parallax zero point for the star |
 | `ground_<survey>.csv`, `ctrl_<survey>.csv` | target offsets per exposure in the Gaia frame; control-star residuals |
-| `prep.json` | counts, error scales and time spans from the frame tie |
-| `scan.csv`, `scan_gaia.csv`, `scan_rv.csv` | best chi-squared and mass function per period: Gaia with surveys, Gaia alone, and with velocities |
+| `prep.json` | counts, error scales and time spans from the frame tie, and the settings it was made with |
+| `scan.csv`, `scan_gaia.csv`, `scan_rv.csv` | the best orbit at each of a row of periods, with its chi-squared, elements and mass function (below 1000 d mostly circular orbits): Gaia with surveys, Gaia alone, and with velocities |
 | `allowed.csv`, `allowed_rv.csv` | up to 300 of the allowed solutions with their linear terms and velocity semi-amplitude K, for forecasts |
-| `result.json` | best fit, allowed ranges, class, epochs removed as outliers, velocity checks, errors |
+| `result.json` | best fit, other minima, allowed ranges, percentiles, class, epochs left out, velocity checks, errors; the settings (`config`) and version of longarc that made them |
+| `samples.csv`, `samples_rv.csv` | draws of `longarc mcmc`, without and with velocities |
 | `rv.csv`, `rv.json`, `rvcurves.csv.gz`, `rv_user.csv` | velocities per transit or visit; what was fetched; chi-squared curves of the Gaia RVS transits; your own velocities |
 | `rv_fit.csv` | the velocities used, with the model and residual at the best joint orbit |
 | `meas_<survey>.csv.gz`, `imgqa_<survey>.csv`, `img.json` | positions of every star measured on the images; one row of quality numbers per image; download state |
@@ -338,19 +403,21 @@ Everything for a target is named `<name>_<what>`, where the name is `s<source_id
 
 ## What to trust
 
-- **Checked.** The Gaia-only fit of Gaia BH27 reproduces the paper's (period 8519 against 8470 d). The joint
-  fit with image positions recovers its orbit size and inclination to 1 per cent and calls it a candidate,
-  with a mass function of 6.85 Msun (5.95 to 7.82) against the paper's 7.03 +/- 0.24.
-- **The allowed ranges hold in injection tests.** Orbits of 0.6, 5 and 10 Msun companions with periods of
-  10, 20 and 30 years were added to the real data of 12 single stars and fitted with positions only, with
-  velocities like Gaia's, and with three new spectra as well (324 fits). The true mass function lay inside the
-  allowed range in all of them, and the true period in 315; five of the nine misses are one star with a signal
-  of its own. Before version 0.2 the mass function was outside in 7 of every 108. No black hole was excluded
-  and no 0.6 Msun companion was called a candidate. From positions alone 28 of 72 black holes are classed
-  candidate (16 of 24 at 10 years, 2 of 24 at 30 years); with three spectra of 1 km/s, 44.
+- **Checked against the orbit of Gaia BH27.** The joint fit with image positions gives the paper's orbit size and
+  inclination to 1 per cent and calls the star a candidate, with a mass function of 6.65 Msun (5.82 to 7.60)
+  against 7.03 +/- 0.24. From Gaia alone the period is open: every period above 3645 d is allowed, and the paper's
+  8470 d is one of them.
+- **Checked against OpenOrbit.** The orbits of its 45 black hole candidates come out the same from the same Gaia
+  data ([the comparison](docs/orbit_fit_comparison.md)).
+- **The allowed ranges hold in injection tests.** Dark companions of 0.6 to 10 Msun with periods of 4 to 30 years
+  were added to the real data of 12 single stars and fitted with survey positions, some of them also with
+  velocities (660 fits). An orbit was found in 603, and in 598 of these the allowed ranges hold the true period and
+  mass function. No black hole was excluded, and no companion of 0.6 or 1 Msun was called a candidate. Of 72 black
+  holes with periods of 10, 20 and 30 years, 33 are classed candidate from positions alone (18 of 24 at 10 years,
+  6 of 24 at 30 years), and 42 with three new spectra good to 1 km/s.
 - **Catalogue positions are biased; image positions are not.** With catalogue positions the joint period
-  of BH27 is 5705 d (5481 to 5942), short of the paper's 5945 +/- 28 d; with positions measured on the
-  Pan-STARRS1, SDSS and ZTF images it is 6004 d (5880 to 6126). Before version 0.2 the catalogue range was
+  of BH27 is 5697 d (5471 to 5942), and the paper's 5945 +/- 28 d lies at the end of that range; with positions
+  measured on the Pan-STARRS1, SDSS and ZTF images it is 6017 d (5879 to 6158). Before version 0.2 the catalogue range was
   5423 to 5759 d and excluded the published period: the error model had no term for offsets between a
   survey and Gaia. For a star that matters, run `longarc images` and compare; `vet` lists the class with
   catalogue positions beside the one with image positions.
@@ -362,9 +429,12 @@ Everything for a target is named `<name>_<what>`, where the name is `s<source_id
   calibrated for fainter ones; the fit guards against that by leaving out outliers and raising errors where
   the best orbit does not explain the scatter.
 - **A velocity fit assumes the companion is dark and the star is single-lined.** If the velocities are
-  larger than the orbit predicts, `vet` says so; it cannot say why.
-- **Use scans, not chains, when the period is open.** Posterior chains on Gaia data alone pile up at the
-  long-period edge of the prior and give mass functions of thousands of solar masses for ordinary M dwarfs.
+  larger than the orbit predicts, `vet` says so; it cannot say why. Velocities that follow a close third star
+  give themselves away by their scatter (`rv_jitter`), but three of them can still fit a wrong orbit by chance:
+  they did in 5 of 17 simulated stars.
+- **Use the allowed ranges, not the percentiles, when the period is open.** Percentiles, and the samples of
+  `longarc mcmc`, then depend on the prior and on the longest period looked for. The allowed range depends on
+  chi-squared alone, and the result says `open` where it reaches that longest period.
 - **A dark companion is assumed.** Light from the companion shrinks the photocentre orbit, so masses are
   lower limits. A Gaia chi-squared per point well above 1 in the joint fit is a warning that the model does
   not describe the data; a luminous companion is one cause.
@@ -382,12 +452,20 @@ Everything for a target is named `<name>_<what>`, where the name is `s<source_id
 ## Tests
 
 ```
+pip install -e .[mcmc,test]
 pytest
 ```
 
-The tests use synthetic stars and images and need no network: the linear solve against a brute-force
-least-squares fit, recovery of injected orbits, outlier clipping, the frame tie and its seasonal floor, the
-mass relations and the list sharding; the joint fit against an independent velocity model and a brute-force
+The tests need no network. One runs the commands on the data of Gaia BH27 in `examples/bh27`; the others use
+synthetic stars and images: the linear solve against a brute-force least-squares fit, the search for orbits of
+any period and shape, recovery of injected orbits, signals that must not pass for an orbit, outlier clipping, the
+frame tie and its seasonal floor, the mass relations and the list sharding; the joint fit against an independent velocity model and a brute-force
 optimiser, both node signs, zero-point priors, the scale test, the transit-curve check and its permutation
-test, error inflation and the forecast; the velocity tables and transit-curve summaries; and the scene fit
-on synthetic star fields with close pairs.
+test, velocities that follow a close third star or contradict the orbit, and the forecast; the velocity tables and
+transit-curve summaries; the scene fit on synthetic star fields with close pairs; and that stored results are read
+back, checked and drawn as they were fitted.
+
+## Licence
+
+BSD 3-Clause, see [LICENSE](LICENSE). It covers the code. The survey data, including those in `examples/bh27`, have
+terms of their own: credit ESA/Gaia/DPAC, Pan-STARRS1, SDSS and ZTF where you use them.

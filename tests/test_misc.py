@@ -156,6 +156,24 @@ def test_season_floor_is_measured_or_falls_back():
     assert len(set(season_index(e.t, 0.0))) == 6
 
 
+def test_control_stars_tell_a_bad_exposure():
+    """A shift that all control stars of an exposure share counts against it; a star that is always off or noisy does not, and one bad star seldom."""
+    from longarc.frames import exposure_spread
+    rng = np.random.default_rng(4); n_exposure, n_star = 60, 14
+    c = pd.DataFrame([dict(key=k, band="gr"[k % 2], source_id=j, rx=rng.normal(0, 10.0), ry=rng.normal(0, 10.0), sig=10.0) for k in range(n_exposure) for j in range(n_star)])
+    c.loc[c.source_id == 3, "ry"] += 45.0                             # always off, as its neighbour or its colour may do
+    c.loc[c.source_id == 5, ["rx", "ry"]] *= 4.0                      # noisier than its brightness says
+    c.loc[(c.key < 20) & (c.source_id == 7), "rx"] += 300.0           # one bad star in each of 20 exposures
+    c.loc[c.key == 30, "rx"] += 45.0
+    e = exposure_spread(pd.DataFrame(dict(key=[str(k) for k in range(n_exposure)] + ["none"])), c).set_index("key")
+    assert e.ctrl_p["30"] < 1e-8 and 2.5 < e.ctrl_rms["30"] < 4.2      # (4.5^2 + 1 + 1) / 2 = 3.3^2
+    assert (e.ctrl_p.drop(["30", "none"]) < 0.01).sum() <= 4
+    assert tuple(e.loc["none"]) == (0.0, 1.0)
+    half = exposure_spread(e.reset_index()[["key"]], c, scale=2.0).set_index("key")
+    assert half.ctrl_rms["30"] == pytest.approx(e.ctrl_rms["30"] / 2, rel=0.2)
+    assert exposure_spread(pd.DataFrame(), c).empty and exposure_spread(pd.DataFrame(dict(key=[1])), None).ctrl_p[0] == 1.0
+
+
 def test_offset_floor_is_measured_on_control_stars_or_falls_back():
     """The width of the per-star offset between a survey and the Gaia frame, from the control stars."""
     import numpy as np, pandas as pd
