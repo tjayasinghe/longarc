@@ -129,7 +129,8 @@ def test_mcmc_samples_the_stored_fit(fitted, monkeypatch, capsys):
     assert seen == [stored_config(r)] and "60 Gaia transits, positions from ps1 (12), tmass (1), 0 velocities" in capsys.readouterr().out
 
 
-def test_plot_shows_the_stored_fit(fitted, tmp_path, monkeypatch):
+@pytest.mark.parametrize("command, file", [("plot", "orbit_t.png"), ("skyplot", "sky_t.png")])
+def test_plot_shows_the_stored_fit(fitted, tmp_path, monkeypatch, command, file):
     pytest.importorskip("matplotlib")
     from longarc import plots
     longarc, r, check = fitted; seen = []; real = plots.JointModel
@@ -139,8 +140,8 @@ def test_plot_shows_the_stored_fit(fitted, tmp_path, monkeypatch):
         return real(gaia, ground, rv)
 
     monkeypatch.setattr(plots, "JointModel", model)
-    longarc("plot", "--out", str(tmp_path))
-    assert seen == [13] and (tmp_path / "orbit_t.png").stat().st_size > 10000
+    longarc(command, "--out", str(tmp_path))
+    assert seen == [13] and (tmp_path / file).stat().st_size > 10000
 
 
 def test_archive_ranks_epochs_for_a_fit_with_other_weights(star, tmp_path):

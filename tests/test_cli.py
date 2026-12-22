@@ -50,7 +50,7 @@ def test_version(longarc):
 
 
 # -- wrong input --------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("command", ["run", "download", "topup", "rv", "images", "forecast", "plot", "summarize", "inject", "vet", "mcmc x",
+@pytest.mark.parametrize("command", ["run", "download", "topup", "rv", "images", "forecast", "plot", "skyplot", "summarize", "inject", "vet", "mcmc x",
                                      "archive --epochs list.csv"])
 def test_every_command_names_a_missing_list(longarc, tmp_path, command):
     answer = longarc(*command.split(), "nothere.csv")
@@ -94,7 +94,7 @@ def test_capitals_and_names_of_a_list(tmp_path):
     assert read("source_id,ra,dec\n") == {}
 
 
-@pytest.mark.parametrize("command", ["run --no-download --only", "images --only", "plot --only", "archive --epochs epochs.csv --only", "mcmc"])
+@pytest.mark.parametrize("command", ["run --no-download --only", "images --only", "plot --only", "skyplot --only", "archive --epochs epochs.csv --only", "mcmc"])
 def test_an_unknown_name_stops_the_command(longarc, tmp_path, command):
     (tmp_path / "epochs.csv").write_text("id,t,sig\n1,2030,10\n")
     command, *options = command.split()
@@ -111,6 +111,7 @@ def test_an_unknown_name_stops_the_command(longarc, tmp_path, command):
     ("run list.csv --shard 5/4", "a shard is i/n with 1 <= i <= n, such as 1/4, not 5/4"), ("run list.csv --shard x", "not x"),
     ("run list.csv --shard 0/3", "not 0/3"), ("run list.csv --shard 1/2/3", "not 1/2/3"),
     ("inject list.csv --trials 0", "--trials must be at least 1"),
+    ("skyplot list.csv --orbits -1", "--orbits must be 0 or more"), ("skyplot list.csv --dpi 5", "--dpi must be between 50 and 1200"),
     ("mcmc bh27 list.csv", "bh27 has no finished fit and no data in work: 'longarc run' comes first"),
     ("archive list.csv --epochs epochs.csv --only bh27", "bh27 has no finished fit in work: 'longarc run' comes first"),
     ("archive list.csv --epochs nothere.csv", "there is no file"), ("archive list.csv --epochs none.csv", "at least one row and the columns id, t, sig"),
@@ -138,7 +139,8 @@ def test_a_server_out_of_reach_ends_in_one_line_and_a_fault_of_the_program_does_
 
 
 def test_nothing_to_do_is_said(longarc, tmp_path):
-    assert longarc("plot", "list.csv") == (0, "0 of 5 targets drawn; the others have no finished fit in work\n", "")
+    for command in ("plot", "skyplot"):
+        assert longarc(command, "list.csv") == (0, "0 of 5 targets drawn; the others have no finished fit in work\n", "")
     assert "no target of list.csv is downloaded to work" in longarc("inject", "list.csv")[1]
     assert longarc("summarize", "list.csv", "--out", "new/folder/table.csv")[0] == 0 and len(pd.read_csv(tmp_path / "new/folder/table.csv")) == 5
 

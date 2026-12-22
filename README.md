@@ -71,12 +71,13 @@ longarc run shortlist.csv --workdir work --no-download --force --images ps1 sdss
 longarc vet shortlist.csv --workdir work --out vetting.csv
 longarc forecast shortlist.csv --workdir work --out forecast.csv     # what would a spectrum now decide?
 longarc plot shortlist.csv --workdir work --out figures              # one orbit figure per star
+longarc skyplot shortlist.csv --workdir work --out figures           # one picture of the orbit on the sky per star
 ```
 
 `run` uses velocities wherever `longarc rv` has fetched them (`--no-rv` leaves them out) and image positions
 only for the surveys named after `--images`. New spectra of your own go in `work/<name>_rv_user.csv` with
 columns `bjd` (or `t` in Julian years), `rv`, `sig` in km/s and optionally `inst`; run `longarc rv` again to
-merge them. `--only NAME ...` restricts `run`, `images` and `plot` to some targets; nothing is done when a name is
+merge them. `--only NAME ...` restricts `run`, `images`, `plot` and `skyplot` to some targets; nothing is done when a name is
 not in the list.
 
 Options for downloads and for the frame tie:
@@ -87,17 +88,17 @@ Options for downloads and for the frame tie:
 - `--irsa-connections N` (`run`, `download`, `topup`) caps the ZTF catalogue downloads open at once, over all targets
   (default 6).
 
-Options for `run`, `vet`, `mcmc` and `plot` (`inject` takes all but `--no-rv`):
+Options for `run`, `vet`, `mcmc`, `plot` and `skyplot` (`inject` takes all but `--no-rv`):
 
 - `--images ps1 sdss ztf` uses positions measured on the images for those surveys where `longarc images` has
   made them.
 - `--no-rv` leaves velocities out of the fit; `--no-season-floor` drops the error shared by a season's exposures.
 
-`result.json` records the settings of a fit and the version of longarc that made it. `vet`, `mcmc` and `plot`
-start from those settings, so the options of `run` need not be given again. An option given to them replaces the
-stored one, and `--images` without a name goes back to catalogue positions. For a result of version 0.2.0 or
-earlier, which recorded no settings, they use the settings of that version, so that it is still checked and drawn
-as it was fitted. `run` leaves a finished target alone. Where the stored settings differ from the ones it is given, it
+`result.json` records the settings of a fit and the version of longarc that made it. `vet`, `mcmc`, `plot` and
+`skyplot` start from those settings, so the options of `run` need not be given again. An option given to them replaces
+the stored one, and `--images` without a name goes back to catalogue positions. For a result of version 0.2.0 or
+earlier, which recorded no settings, they use the settings of that version, so that it is still checked and drawn as
+it was fitted. `run` leaves a finished target alone. Where the stored settings differ from the ones it is given, it
 says how many targets have other settings and which; `--force` fits them again.
 
 One step of the paper was tried and left off: an offset linear in Gaia colour fitted to the reference stars
@@ -239,12 +240,47 @@ connections from one.
    ranges; with `--rv gaia followup` the matching velocities are injected too.
 10. **Velocities** (`rvdata.py`, `joint.py`). See "Radial velocities" below.
 11. **Image positions** (`imaging.py`). See "Positions from the images" below.
-12. **Forecast and figures** (`forecast.py`, `plots.py`).
+12. **Forecast and figures** (`forecast.py`, `plots.py`, `skyplot.py`). See "The orbit on the sky" below for the last.
 
 The settings of a fit are the fields of `Config` in `config.py`. The command line offers the few options above; from
 Python, give your own to `run_target` or `run_many` in `longarc.pipeline`, for example `Config(p_max_d=30000)`.
 Numbers that belong to the image measurements or to the velocity archives are at the top of `imaging.py` and
 `rvdata.py`.
+
+### The orbit on the sky
+
+`longarc skyplot` draws a fitted star as `sky_<name>.png` in the folder `--out`:
+
+![The orbit of Gaia BH27 on the sky](docs/figures/sky_bh27.png)
+
+Left: every survey position and the path of the star. Right: the square of the left panel enlarged, with proper motion
+and parallax taken out.
+
+- The bright line is the best orbit. The faint lines are other orbits that the data allow, drawn at random by their
+  probability under the prior of the scan; where they fan out, the orbit is open. `--orbits 0` leaves them out.
+- Gaia measures along one direction at a time (the short bars), so its transits are combined into points that fix both
+  coordinates. The surveys are averaged by observing season and labelled with the year. A line ties each average to the
+  place of the star on the orbit at that time, and a circle or a glow shows its one-sigma error.
+- Averages with large errors are drawn small and dashed. Those that lie outside the right panel are left out of it, and
+  the command says how many; the left panel has them all.
+- For periods below 3 years the averages are taken over eighths of the period, all cycles together, and have no year.
+
+`--title` writes the period and mass function above the picture, and `--dpi` sets the resolution.
+
+A fit made with another program can be drawn from Python. `SkyOrbit` takes the orbit and the points to show:
+
+```python
+import pandas as pd
+from longarc import thiele_innes
+from longarc.skyplot import SkyOrbit, draw_sky
+
+terms = dict(zip("ABFG", thiele_innes(8.0, 1.0, 2.0, 0.6)),          # a0 in mas, omega and Omega in radians, cos i
+             parallax=2.0, pmra=5.0, pmdec=-3.0, dra0=0.0, ddec0=0.0)
+points = pd.DataFrame([dict(survey="ztf", label="2020", t=2020.4, n=90, x=-4.1, y=2.0, cxx=0.5, cyy=0.5, cxy=0.0)])
+draw_sky(SkyOrbit(period_yr=9.0, e=0.4, tau=0.13, terms=terms, ra=150.0, dec=20.0, points=points), "sky.png")
+```
+
+Its docstring lists the other tables it takes: Gaia's transits, single survey positions and other orbits.
 
 ### Radial velocities
 
@@ -411,6 +447,7 @@ Everything for a target is named `<name>_<what>`, where the name is `s<source_id
 | `meas_<survey>.csv.gz`, `imgqa_<survey>.csv`, `img.json` | positions of every star measured on the images; one row of quality numbers per image; download state |
 | `ground_<survey>_img.csv`, `ctrl_<survey>_img.csv` | as `ground_` and `ctrl_`, from image positions |
 | `orbit.png` (or the folder given to `longarc plot`) | sky offsets against time, period scan, velocities |
+| `sky.png` (or the folder given to `longarc skyplot`) | the orbit on the sky |
 
 ## What to trust
 

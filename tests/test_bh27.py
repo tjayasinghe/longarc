@@ -38,3 +38,8 @@ def test_the_table_and_the_checks_of_bh27(work, capsys):
     main(["vet", TARGETS, "--workdir", str(work), "--out", str(work / "vet.csv")])
     v = pd.read_csv(work / "vet.csv").iloc[0]; assert v.catalogue_class == "candidate" and v.catalogue_P_best_d == pytest.approx(5697, abs=10)
     assert v["flags"] == ("star of similar brightness within 6 arcsec; ps1 errors raised 1.2 times: the best orbit does not explain their scatter")
+
+
+def test_the_sky_picture_of_bh27(work, capsys):
+    pytest.importorskip("matplotlib"); main(["skyplot", TARGETS, "--workdir", str(work), "--out", str(work), "--title", "--dpi", "80"])
+    assert capsys.readouterr().out.strip() == str(work / "sky_bh27.png") and (work / "sky_bh27.png").stat().st_size > 50000      # and no mean is left out

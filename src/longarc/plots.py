@@ -59,6 +59,21 @@ def gaia_chunks(gaia, mod: OrbitModel, x, P, e, tau, n_chunks=8):
     return np.array(rows)
 
 
+def fitted_model(name, target, wd: Workdir, cfg: Config | None = None) -> dict:
+    """What a figure of one scanned target starts from: the stored fit, the tables it used and the model at its best orbit.
+
+    Keys: ``result``, ``cfg`` (the stored settings unless given), ``fit`` (the scan with velocities where there is one),
+    ``orbit`` (period in years, eccentricity, phase), ``gaia``, ``ground``, ``rv``, ``mod`` and the linear terms ``x``.
+    """
+    from .pipeline import load_fitted, load_rv_table, rv_as_fitted, stored_config
+    r = json.loads(wd.path(name, "result.json").read_text()); cfg = stored_config(r) if cfg is None else cfg
+    fit = r.get("rv") or r["joint"]; b = fit["best"]; orbit = b["P_d"] / 365.25, b["e"], b["tau"]
+    gaia, ground = load_fitted(name, target, wd, r, cfg)
+    rv = rv_as_fitted(load_rv_table(name, wd, cfg), r) if r.get("rv") else None
+    mod = JointModel(gaia, ground, rv)
+    return dict(result=r, cfg=cfg, fit=fit, orbit=orbit, gaia=gaia, ground=ground, rv=rv, mod=mod, x=mod.fit(*orbit)[1])
+
+
 def plot_target(name, target, wd: Workdir, cfg: Config | None = None, out=None, title=None, horizon_yr=3.0):
     """Draw the figure for one scanned target and save it; returns the path.
 
@@ -67,14 +82,9 @@ def plot_target(name, target, wd: Workdir, cfg: Config | None = None, out=None, 
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from .pipeline import load_fitted, load_rv_table, rv_as_fitted, stored_config
 
-    r = json.loads(wd.path(name, "result.json").read_text()); cfg = stored_config(r) if cfg is None else cfg
-    fit = r.get("rv") or r["joint"]; b = fit["best"]; P, e, tau = b["P_d"] / 365.25, b["e"], b["tau"]
-    gaia, ground = load_fitted(name, target, wd, r, cfg)
-    rv = rv_as_fitted(load_rv_table(name, wd, cfg), r) if r.get("rv") else None
-    mod = JointModel(gaia, ground, rv); _, x = mod.fit(P, e, tau)
-    now = now_jyear()
+    s = fitted_model(name, target, wd, cfg); r, cfg, fit, gaia, ground, rv, mod, x = (s[k] for k in ("result", "cfg", "fit", "gaia", "ground", "rv", "mod", "x"))
+    b = fit["best"]; P, e, tau = s["orbit"]; now = now_jyear()
     plt.rcParams.update({"font.size": 9, "axes.edgecolor": MUTED, "axes.labelcolor": INK, "xtick.color": MUTED, "ytick.color": MUTED,
                          "axes.spines.top": False, "axes.spines.right": False, "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.6,
                          "axes.axisbelow": True, "legend.frameon": False})

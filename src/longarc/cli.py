@@ -183,6 +183,24 @@ def cmd_plot(a):
         print("%d of %d targets drawn; the others have no finished fit in %s" % (drawn, len(targets), wd.root))
 
 
+def cmd_skyplot(a):
+    from .pipeline import finished_result, stored_config
+    from .skyplot import plot_sky
+    if a.orbits < 0:
+        raise InputError("--orbits must be 0 or more")
+    if not 50 <= a.dpi <= 1200:
+        raise InputError("--dpi must be between 50 and 1200")
+    targets = pick(load_targets(a.targets), a.only, a.targets); wd = Workdir(a.workdir); drawn = 0
+    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    for n in targets:
+        r = finished_result(wd, n)
+        if r and r.get("joint"):
+            s = plot_sky(n, targets[n], wd, _config(a, stored_config(r)), out / ("sky_%s.png" % n), a.title, a.orbits, a.dpi); drawn += 1; lost = len(s["left_out"])
+            print("%s%s" % (s["out"], " (%d of %d survey means are outside the right panel or too uncertain for it)" % (lost, lost + len(s["shown"])) if lost else ""), flush=True)
+    if drawn < len(targets):
+        print("%d of %d targets drawn; the others have no finished fit in %s" % (drawn, len(targets), wd.root))
+
+
 def cmd_summarize(a):
     from .pipeline import summarize
     t = summarize(load_targets(a.targets), Workdir(a.workdir)); write_csv(t, a.out)
@@ -312,6 +330,12 @@ def main(argv=None):
     p = sub.add_parser("plot", help="orbit figure per target: positions, period scan and velocities (needs matplotlib)")
     p.add_argument("targets"); p.add_argument("--workdir", "-w", default="work"); p.add_argument("--out", default="figures")
     p.add_argument("--only", nargs="*", default=[], metavar="NAME"); _fit_options(p, stored=True); p.set_defaults(func=cmd_plot)
+    p = sub.add_parser("skyplot", help="picture of the orbit on the sky per target: the path over the years, and the orbit without proper motion and parallax (needs matplotlib)")
+    p.add_argument("targets"); p.add_argument("--workdir", "-w", default="work"); p.add_argument("--out", default="figures")
+    p.add_argument("--only", nargs="*", default=[], metavar="NAME", help="restrict to these targets (default: all)")
+    p.add_argument("--orbits", type=int, default=260, metavar="N", help="number of other orbits drawn from those the data allow (default 260; 0: none)")
+    p.add_argument("--title", action="store_true", help="write name, period and mass function above the picture")
+    p.add_argument("--dpi", type=int, default=200, help="resolution (default 200: 2100 pixels wide)"); _fit_options(p, stored=True); p.set_defaults(func=cmd_skyplot)
     p = sub.add_parser("summarize", help="collect the results into one table")
     p.add_argument("targets"); p.add_argument("--workdir", "-w", default="work"); p.add_argument("--out", default="results.csv")
     p.set_defaults(func=cmd_summarize)

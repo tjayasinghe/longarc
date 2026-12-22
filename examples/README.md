@@ -13,6 +13,7 @@ longarc run examples/bh27_targets.csv --no-download --workdir work_bh27 --images
 longarc summarize examples/bh27_targets.csv --workdir work_bh27 --out work_bh27/results.csv
 longarc vet examples/bh27_targets.csv --workdir work_bh27 --out work_bh27/vetting.csv
 longarc plot examples/bh27_targets.csv --workdir work_bh27 --out work_bh27      # needs matplotlib
+longarc skyplot examples/bh27_targets.csv --workdir work_bh27 --out work_bh27   # the orbit on the sky, also with matplotlib
 longarc mcmc bh27 examples/bh27_targets.csv --workdir work_bh27                 # needs emcee
 ```
 
@@ -33,7 +34,7 @@ which is why the two columns differ. With Gaia alone the period stays open: ever
 `run` skips a target that has a result. To fit again with other options start from a new copy; `--force` would
 prepare the positions again from the downloads, which are not part of the example.
 
-`tests/test_bh27.py` runs the first three of these commands and checks the numbers.
+`tests/test_bh27.py` runs `run`, `summarize`, `vet` and `skyplot` as above and checks the numbers.
 
 The positions derive from Gaia DR4 (ESA/Gaia/DPAC), Pan-STARRS1, SDSS and ZTF. The licence of longarc covers its
 code, not these data; if you use them, credit the surveys.
