@@ -12,21 +12,24 @@ from pathlib import Path
 import pandas as pd
 
 from .config import Config
-from .workdir import Workdir, load_targets, shard
+from .workdir import InputError, Workdir, load_targets, pick, read_csv, shard, write_csv
 
 
-def _common(p, inject=False):
-    """Options of the commands that prepare targets; ``inject`` leaves out those on downloads and on fetched velocities."""
+def _common(p, extra=True, downloads=True, fits=True, inject=False):
+    """Options of the commands that prepare targets: which surveys (``extra``), how to download and how to fit, each only where it is used."""
     p.add_argument("targets", help="target list (CSV with source_id, ra, dec; or JSON)")
     p.add_argument("--workdir", "-w", default="work", help="folder for downloads and results (default: work)")
     p.add_argument("--shard", default=None, metavar="i/n", help="do only the i-th of n disjoint shares of the list")
     p.add_argument("--jobs", "-j", type=int, default=1, help="targets handled at the same time")
-    p.add_argument("--extra", nargs="*", default=[], choices=["ptf", "tmass", "urat1", "ucac4", "nsc"], help="optional surveys to add to the fit")
-    p.add_argument("--gp", action="store_true", help="remove a smooth turbulence field from each exposure (Gaussian process)")
-    if not inject:
+    if extra:
+        p.add_argument("--extra", nargs="*", default=[], choices=["ptf", "tmass", "urat1", "ucac4", "nsc"],
+                       help="optional surveys to add to the fit" if fits else "optional surveys to download as well")
+    if downloads:
         p.add_argument("--irsa-connections", type=int, default=None, metavar="N",
                        help="ZTF catalogue downloads open at once, over all targets (default 6; IRSA refuses a client that opens too many)")
-    _fit_options(p, inject)
+    if fits:
+        p.add_argument("--gp", action="store_true", help="remove a smooth turbulence field from each exposure (Gaussian process)")
+        _fit_options(p, inject)
 
 
 def _fit_options(p, inject=False, stored=False):
@@ -70,16 +73,19 @@ def cmd_catalog(a):
 
 def cmd_select(a):
     from .catalog import select_targets
-    t = select_targets(pd.read_csv(a.acc), pd.read_csv(a.orb))
-    t.to_csv(a.out, index=False)
+    acc, orb = read_csv(a.acc), read_csv(a.orb)
+    for f, t, k in ((a.acc, acc, "acceleration_ra"), (a.orb, orb, "period")):
+        if k not in t:
+            raise InputError("%s has no column %s: --acc and --orb take the files acc.csv and orb.csv of 'longarc catalog'" % (f, k))
+    t = select_targets(acc, orb); write_csv(t, a.out)
     print("%d targets (%s) written to %s" % (len(t), t.cls.value_counts().to_dict(), a.out))
 
 
 def cmd_download(a):
-    from .archives import download_extras, download_target, set_irsa_connections
+    from .archives import download_extras, download_target, missing_extras, set_irsa_connections
     targets, wd, cfg = load_targets(a.targets), Workdir(a.workdir), _config(a)
     set_irsa_connections(cfg.irsa_connections)
-    names = [n for n in shard(list(targets), a.shard) if not wd.has(n, "dl.json") or (cfg.extra_surveys and not wd.has(n, "dlx.json"))]
+    names = [n for n in shard(list(targets), a.shard) if not wd.has(n, "dl.json") or missing_extras(n, wd, cfg)]
     print("%d targets to download" % len(names))
 
     def both(n):
@@ -121,9 +127,7 @@ def cmd_topup(a):
 
 def cmd_run(a):
     from .pipeline import run_many
-    targets = load_targets(a.targets)
-    if a.only:
-        targets = {k: v for k, v in targets.items() if k in a.only}
+    targets = pick(load_targets(a.targets), a.only, a.targets)
     run_many(targets, Workdir(a.workdir), _config(a), jobs=a.jobs, shard_spec=a.shard,
              do_download=not a.no_download, force=a.force, verbose=lambda s: print(s, flush=True))
 
@@ -146,8 +150,8 @@ def cmd_rv(a):
 def cmd_images(a):
     """Download survey images and measure positions on them with every neighbour fitted at the same time."""
     from . import imaging
-    targets, wd = load_targets(a.targets), Workdir(a.workdir)
-    for n in [k for k in shard(list(targets), a.shard) if not a.only or k in a.only]:
+    targets = load_targets(a.targets); only = pick(targets, a.only, a.targets); wd = Workdir(a.workdir)
+    for n in [k for k in shard(list(targets), a.shard) if k in only]:
         if not wd.has(n, "dl.json"):
             print("%s: not downloaded yet (run 'longarc download' first)" % n); continue
         try:
@@ -162,26 +166,26 @@ def cmd_images(a):
 
 def cmd_forecast(a):
     from .forecast import forecast_table
-    t = forecast_table(load_targets(a.targets), Workdir(a.workdir), _config(a), now=a.now, sig_new=a.sigma)
-    t.to_csv(a.out, index=False)
+    t = forecast_table(load_targets(a.targets), Workdir(a.workdir), _config(a), now=a.now, sig_new=a.sigma); write_csv(t, a.out)
     print("%d rows written to %s" % (len(t), a.out))
 
 
 def cmd_plot(a):
     from .pipeline import stored_config
     from .plots import plot_target
-    targets, wd = load_targets(a.targets), Workdir(a.workdir)
+    targets = pick(load_targets(a.targets), a.only, a.targets); wd = Workdir(a.workdir); drawn = 0
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    for n in [k for k in targets if not a.only or k in a.only]:
+    for n in targets:
         r = json.loads(wd.path(n, "result.json").read_text()) if wd.has(n, "result.json") else {}
         if r.get("joint"):
-            f = plot_target(n, targets[n], wd, _config(a, stored_config(r)), out / ("orbit_%s.png" % n)); print(f, flush=True)
+            f = plot_target(n, targets[n], wd, _config(a, stored_config(r)), out / ("orbit_%s.png" % n)); print(f, flush=True); drawn += 1
+    if drawn < len(targets):
+        print("%d of %d targets drawn; the others have no finished fit in %s" % (drawn, len(targets), wd.root))
 
 
 def cmd_summarize(a):
     from .pipeline import summarize
-    t = summarize(load_targets(a.targets), Workdir(a.workdir))
-    t.to_csv(a.out, index=False)
+    t = summarize(load_targets(a.targets), Workdir(a.workdir)); write_csv(t, a.out)
     print("%d rows written to %s; classes: %s" % (len(t), a.out, t.get("class_scan", pd.Series(dtype=str)).value_counts().to_dict()))
 
 
@@ -217,8 +221,10 @@ def _inject_field(job):
 def cmd_inject(a):
     targets, wd, cfg = load_targets(a.targets), Workdir(a.workdir), _config(a)
     if a.trials < 1:
-        raise ValueError("--trials must be positive")
+        raise InputError("--trials must be at least 1")
     fields = [n for n in shard(list(targets), a.shard) if wd.has(n, "dl.json")][:a.fields]
+    if not fields:
+        print("no target of %s is downloaded to %s: 'longarc download' or 'longarc run' comes first" % (a.targets, wd.root))
     work = [(field, targets[field], cfg, a) for field in fields]
     rows = []
     with ProcessPoolExecutor(a.jobs) if a.jobs > 1 else nullcontext() as pool:
@@ -228,7 +234,7 @@ def cmd_inject(a):
             for note in notes:
                 print(note, flush=True)
             if name is not None:
-                pd.DataFrame(rows).to_csv(a.out, index=False)
+                write_csv(pd.DataFrame(rows), a.out)
                 print("%d/%d %s done" % (k, len(fields), name), flush=True)
 
 
@@ -243,15 +249,17 @@ def cmd_vet(a):
         r = json.loads(f.read_text())
         if r.get("class_scan") in a.classes or r.get("class_final") in a.classes:
             rows.append(vet_target(n, targets[n], wd, _config(a, stored_config(r)))); print("%s: %s" % (n, rows[-1]["flags"] or "no flags"), flush=True)
-    pd.DataFrame(rows).to_csv(a.out, index=False)
+    write_csv(pd.DataFrame(rows), a.out)
     print("%d targets vetted, written to %s" % (len(rows), a.out))
 
 
 def cmd_mcmc(a):
     from .mcmc import run_mcmc
     from .pipeline import finished_result, load_data, load_fitted, load_rv_table, prepare, rv_as_fitted, stored_config
-    target, wd = load_targets(a.targets)[a.name], Workdir(a.workdir)
+    target, wd = pick(load_targets(a.targets), [a.name], a.targets)[a.name], Workdir(a.workdir)
     result = finished_result(wd, a.name) or {}
+    if not result and not wd.has(a.name, "epoch.csv") and not wd.has(a.name, "prep.json"):
+        raise InputError("%s has no finished fit and no data in %s: 'longarc run' comes first" % (a.name, wd.root))
     if result:                                            # the positions as the scan left them: without its outliers, with its raised errors
         cfg = _config(a, stored_config(result)); gaia, ground = load_fitted(a.name, target, wd, result, cfg)
     else:
@@ -267,8 +275,10 @@ def cmd_mcmc(a):
 
 
 def main(argv=None):
+    from . import __version__
     from .archive_plan import add_parser as add_archive_parser
     ap = argparse.ArgumentParser(prog="longarc", description="Long-arc astrometric orbits from Gaia DR4 epoch astrometry and survey positions.")
+    ap.add_argument("--version", action="version", version="longarc " + __version__)
     sub = ap.add_subparsers(dest="command", required=True)
     add_archive_parser(sub)
     p = sub.add_parser("catalog", help="extract long-period solutions from the Gaia DR4 binary-star tables")
@@ -277,9 +287,9 @@ def main(argv=None):
     p.add_argument("--acc", required=True); p.add_argument("--orb", required=True); p.add_argument("--out", default="targets.csv")
     p.set_defaults(func=cmd_select)
     p = sub.add_parser("download", help="fetch Gaia, SDSS, Pan-STARRS1 and ZTF data for each target")
-    _common(p); p.set_defaults(func=cmd_download)
+    _common(p, fits=False); p.set_defaults(func=cmd_download)
     p = sub.add_parser("topup", help="fetch again the ZTF exposures that a busy server refused, and mark those targets to be redone")
-    _common(p); p.add_argument("--min-gap", type=float, default=0.03, help="smallest missing share of a target's exposures worth fetching (default 0.03)")
+    _common(p, extra=False, fits=False); p.add_argument("--min-gap", type=float, default=0.03, help="smallest missing share of a target's exposures worth fetching (default 0.03)")
     p.set_defaults(func=cmd_topup)
     p = sub.add_parser("run", help="download if needed, tie the frames and scan each target")
     _common(p); p.add_argument("--no-download", action="store_true"); p.add_argument("--force", action="store_true")
@@ -306,7 +316,7 @@ def main(argv=None):
     p.add_argument("targets"); p.add_argument("--workdir", "-w", default="work"); p.add_argument("--out", default="results.csv")
     p.set_defaults(func=cmd_summarize)
     p = sub.add_parser("inject", help="recovery test: add black-hole orbits to single stars near downloaded targets")
-    _common(p, inject=True); p.add_argument("--fields", type=int, default=20); p.add_argument("--out", default="injection_tests.csv")
+    _common(p, downloads=False, inject=True); p.add_argument("--fields", type=int, default=20); p.add_argument("--out", default="injection_tests.csv")
     p.add_argument("--seed", type=int, default=0, help="master seed, independent of field and shard order")
     p.add_argument("--trials", type=int, default=1, help="inclination strata per star, mass and period")
     p.add_argument("--masses", type=float, nargs="+", default=[5.0, 10.0]); p.add_argument("--periods", type=float, nargs="+", default=[10.0, 20.0, 30.0])
@@ -322,7 +332,10 @@ def main(argv=None):
     p.add_argument("name"); p.add_argument("targets"); p.add_argument("--workdir", "-w", default="work"); p.add_argument("--steps", type=int, default=3000)
     _fit_options(p, stored=True); p.set_defaults(func=cmd_mcmc)
     a = ap.parse_args(argv)
-    a.func(a)
+    try:
+        a.func(a)
+    except (InputError, OSError) as ex:                   # wrong input, or a file or a server out of reach: the message says enough
+        ap.exit(2 if isinstance(ex, InputError) else 1, "longarc %s: %s\n" % (a.command, " ".join(str(ex).split()) or type(ex).__name__))
 
 
 if __name__ == "__main__":

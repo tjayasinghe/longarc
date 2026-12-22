@@ -17,7 +17,7 @@ import pandas as pd
 from scipy.spatial import cKDTree
 
 from . import __version__, frames
-from .archives import download_extras, download_target, get_epoch, set_irsa_connections
+from .archives import download_extras, download_target, get_epoch, missing_extras, set_irsa_connections
 from .config import Config
 from .gaia_epoch import reduce_transits, single_star
 from .inject import inject_orbit, inject_rv, rv_plan
@@ -73,7 +73,8 @@ def prepare(name, target, wd: Workdir, cfg: Config = Config(), force=False, reus
     pf = wd.path(name, "prep.json")
     if pf.exists() and not force:
         old = json.loads(pf.read_text())                  # a file from before the error model changed is made again
-        if old.get("prep_version") == PREP_VERSION and (reuse or prep_serves(old, cfg)):
+        since = set(old.get("absent", [])) - set(missing_extras(name, wd, cfg))      # surveys downloaded since
+        if old.get("prep_version") == PREP_VERSION and (reuse or prep_serves(old, cfg) and not since):
             return old
     res = dict(name=name, errors=[], prep_version=PREP_VERSION, settings=frame_settings(cfg)); t0 = time.time()
     epoch, cone = pd.read_csv(wd.path(name, "epoch.csv")), pd.read_csv(wd.path(name, "gaia_cone.csv")); gt = reduce_transits(epoch)
@@ -86,7 +87,9 @@ def prepare(name, target, wd: Workdir, cfg: Config = Config(), force=False, reus
     x5 = single_star(gt)
     res.update(refs=int((~refs.control).sum()), controls=int(refs.control.sum()), g=float(tgt.phot_g_mean_mag),
                epochs={}, sigma={}, zscatter={})
-    scale, floor, offset = {}, {}, {}
+    scale, floor, offset = {}, {}, {}; res["absent"] = missing_extras(name, wd, cfg)
+    if res["absent"]:
+        res["errors"].append("not in the fit, because not downloaded: " + ", ".join(res["absent"]))
 
     def one(sv, tie, table, tag):
         """Tie one survey; ``tag`` is "" for catalogue positions and "_img" for positions measured on the images."""
@@ -265,6 +268,14 @@ def stored_config(result: dict, cfg: Config = Config()) -> Config:
     if result.get("surveys"):
         new.update(surveys=tuple(result["surveys"]), extra_surveys=())
     return replace(cfg, **SETTINGS_0_2_0, **new)
+
+
+def changed_settings(result: dict, cfg: Config) -> list:
+    """The names of the settings in which a stored fit differs from ``cfg``.  How downloads are made does not count."""
+    old, new = stored_config(result).as_dict(), cfg.as_dict()
+    for d in (old, new):                                  # which surveys, in whatever order and by whichever of the two settings
+        d["surveys"] = {*d["surveys"], *d.pop("extra_surveys")}; d["image_surveys"] = set(d["image_surveys"])
+    return [k for k in new if new[k] != old[k] and k not in ("irsa_connections", "ztf_threads", "ztf_tries")]
 
 
 def load_fitted(name, target, wd: Workdir, result: dict, cfg: Config | None = None):
@@ -527,28 +538,45 @@ def run_many(targets: dict, wd: Workdir, cfg: Config = Config(), names=None, job
              force=False, verbose=print):
     """Download (optionally) and run a list of targets, ``jobs`` at a time, skipping finished ones.
 
-    A target whose last fit failed is not finished and is tried again.  ``shard_spec`` = "i/n" restricts this call
-    to one of n disjoint shares of the list.
+    A target whose last fit failed is not finished and is tried again.  Finished fits that were made with other settings
+    than ``cfg``, or without a survey whose download had failed, are counted and left alone.  ``shard_spec`` = "i/n"
+    restricts this call to one of n disjoint shares of the list.
     """
-    names = shard(list(names or targets), shard_spec)
-    todo = [n for n in names if force or finished_result(wd, n) is None]
+    lacks = lambda r: [sv for sv in r.get("prep", {}).get("absent", []) if sv in cfg.extra_surveys]
+
+    def tell(what, lists):
+        """One line on the fits whose list is not empty, with what the lists hold."""
+        k = list(dict.fromkeys(v for one in lists for v in one))
+        if k:
+            verbose("%d of %d %s (%s); --force fits them again" % (
+                sum(map(bool, lists)), len(lists), what, ", ".join(k[:4]) + (" and %d more" % (len(k) - 4) if len(k) > 4 else "")))
+
+    names = shard(list(names or targets), shard_spec); todo, other, without = [], [], []
+    for n in names:
+        r = None if force else finished_result(wd, n)
+        if r is None:
+            todo.append(n)
+        else:
+            other.append(changed_settings(r, cfg)); without.append(lacks(r))
     again = 0 if force else sum(wd.has(n, "result.json") for n in todo)
     verbose("%d targets, %d to do%s" % (len(names), len(todo), " (%d failed last time)" % again if again else ""))
+    tell("finished with other settings", other); tell("finished without a survey that was not downloaded", without)
     args = [(n, targets[n], str(wd.root), cfg, do_download, force, max(1, cfg.irsa_connections // max(jobs, 1))) for n in todo]
-    t0, k, bad = time.time(), 0, 0
+    t0, k, bad, without = time.time(), 0, 0, []
     if jobs <= 1:
         results = map(_one, args)
     else:
         ex = ProcessPoolExecutor(max_workers=jobs)
         results = (f.result() for f in as_completed([ex.submit(_one, a) for a in args]))
     for r in results:
-        k += 1; bad += fit_failed(r)
+        k += 1; bad += fit_failed(r); without.append([] if fit_failed(r) else lacks(r))
         j = r.get("joint", {})
         verbose("%d/%d %s %s P %s-%s d fm %s-%s %s [%.0f s]" % (
             k, len(todo), r["name"], "failed" if fit_failed(r) else r.get("class_scan"), _f(j.get("P_lo")), _f(j.get("P_hi")),
             _f(j.get("fm_lo"), 3), _f(j.get("fm_hi"), 3), "; ".join(r.get("errors", [])), time.time() - t0))
     if bad:
         verbose("%d of %d failed; the same command tries them again" % (bad, len(todo)))
+    tell("fitted without a survey that was not downloaded", without)
 
 
 def _f(v, d=0):

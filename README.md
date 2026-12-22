@@ -58,7 +58,9 @@ longarc inject targets.csv --workdir work --out injection_tests.csv   # how ofte
 longarc mcmc s4557629495620225792 targets.csv --workdir work           # posterior for one closed orbit
 ```
 
-Any CSV with `source_id`, `ra` and `dec` columns works as a target list.
+Any CSV with the columns `source_id`, `ra` and `dec` (in degrees; capitals do not matter) works as a target list. A
+column `name` names the stars; without one they are called `s<source_id>`. A list or an option that cannot be used
+ends the command with one line that says why, and exit code 2.
 
 For the stars worth a closer look (a short list: this is slower and downloads images):
 
@@ -74,13 +76,16 @@ longarc plot shortlist.csv --workdir work --out figures              # one orbit
 `run` uses velocities wherever `longarc rv` has fetched them (`--no-rv` leaves them out) and image positions
 only for the surveys named after `--images`. New spectra of your own go in `work/<name>_rv_user.csv` with
 columns `bjd` (or `t` in Julian years), `rv`, `sig` in km/s and optionally `inst`; run `longarc rv` again to
-merge them. `--only NAME ...` restricts `run`, `images` and `plot` to some targets.
+merge them. `--only NAME ...` restricts `run`, `images` and `plot` to some targets; nothing is done when a name is
+not in the list.
 
-Options for `download`, `run` and `topup` (`inject` takes the first two as well):
+Options for downloads and for the frame tie:
 
-- `--extra ptf tmass urat1 ucac4 nsc` adds optional surveys to the fit (see "Optional surveys" below).
-- `--gp` removes a smooth turbulence field from each exposure with a Gaussian process, after the linear tie.
-- `--irsa-connections N` caps the ZTF catalogue downloads open at once, over all targets (default 6).
+- `--extra ptf tmass urat1 ucac4 nsc` (`run`, `download`, `inject`) adds optional surveys (see "Optional surveys" below).
+- `--gp` (`run`, `inject`) removes a smooth turbulence field from each exposure with a Gaussian process, after the
+  linear tie.
+- `--irsa-connections N` (`run`, `download`, `topup`) caps the ZTF catalogue downloads open at once, over all targets
+  (default 6).
 
 Options for `run`, `vet`, `mcmc` and `plot` (`inject` takes all but `--no-rv`):
 
@@ -92,7 +97,8 @@ Options for `run`, `vet`, `mcmc` and `plot` (`inject` takes all but `--no-rv`):
 start from those settings, so the options of `run` need not be given again. An option given to them replaces the
 stored one, and `--images` without a name goes back to catalogue positions. For a result of version 0.2.0 or
 earlier, which recorded no settings, they use the settings of that version, so that it is still checked and drawn
-as it was fitted. `run` leaves a finished target alone whatever its options are; `--force` fits it again.
+as it was fitted. `run` leaves a finished target alone. Where the stored settings differ from the ones it is given, it
+says how many targets have other settings and which; `--force` fits them again.
 
 One step of the paper was tried and left off: an offset linear in Gaia colour fitted to the reference stars
 of each ZTF exposure (`Config.colour_terms = ("ztf",)`). On five fields it did not lower the scatter of the
@@ -145,9 +151,9 @@ them again. There are two ways to spread a run out, and they combine:
   `summarize`.
 
 Network: `gea.esac.esa.int` (Gaia archive), `catalogs.mast.stsci.edu` (Pan-STARRS1), `irsa.ipac.caltech.edu`
-(ZTF, PTF). No accounts are needed. Expect roughly 270 MB of downloads and 15 MB kept on disk per target,
-nearly all of it the 300 ZTF exposure catalogues (about 0.9 MB each, of which the 5.7 arcmin around the
-target is kept).
+(ZTF, PTF) and, for `--extra nsc`, `datalab.noirlab.edu`. No accounts are needed. Expect roughly 270 MB of
+downloads and 15 MB kept on disk per target, nearly all of it the 300 ZTF exposure catalogues (about 0.9 MB
+each, of which the 5.7 arcmin around the target is kept).
 
 **ZTF is the bottleneck, and IRSA throttles.** In the first search, 15 connections ran at about 8 files per
 second for an hour, after which the server answered a growing share of requests with 503 and slowed to about
@@ -359,7 +365,12 @@ at 2.2 arcsec pulled catalogue positions by 13 (Pan-STARRS1) and 19 mas (ZTF).
 | `tmass` | 2MASS point sources, Gaia archive copy | one, 1997-2001 | 40-100 mas | little: one imprecise epoch |
 | `ucac4` | UCAC4, Gaia archive copy | one mean epoch near 2000, R < 16 | 20-100 mas | little |
 | `urat1` | URAT1, Gaia archive copy | one mean epoch 2012-2015, R < 18.5 | 5-15 mas | little: it falls just before Gaia starts |
-| `nsc` | NOIRLab Source Catalog DR2 single-exposure measurements (DECam, Mosaic-3, Bok), Data Lab TAP | 2012-2019 | about 7 mas quoted | precise positions, but in few fields: usable ones for 4 of 17 stars ([report](docs/expanded_search.md)). The service refuses the built-in query at present; `examples/fetch_nsc.py` has one that works |
+| `nsc` | NOIRLab Source Catalog DR2 single-exposure measurements (DECam, Mosaic-3, Bok), Data Lab TAP | 2012-2019 | about 7 mas quoted | precise positions, but in few fields: usable ones for 4 of 17 stars ([report](docs/expanded_search.md)) |
+
+A survey that could not be downloaded is left out of the fit, and `run` says so. `longarc download` with the same
+`--extra` asks for it again, and `longarc run --force` then fits with it. The NSC service is at times too busy to
+answer. In crowded fields its circle of 4.5 arcmin shrinks, to 1 arcmin at the least, to stay below 100,000
+measurements.
 
 Mean-epoch catalogues enter as one position with no parallax factor. Measured on real targets: adding PTF
 moved a G = 13.6 star that had only ZTF epochs from `possible` (mass function 0.98-4.71 Msun) to `ordinary`

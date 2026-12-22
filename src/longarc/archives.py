@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import random
+import re
 import threading
 import time
 import urllib.error
@@ -124,7 +125,7 @@ def get_epoch(source_id, out, tries=4):
 
 
 def _err(e):
-    return "%s %s" % (type(e).__name__, str(e)[:100])
+    return "%s %s" % (type(e).__name__, str(e)[:200])
 
 
 def download_target(name, target, wd: Workdir, cfg: Config = Config()) -> dict:
@@ -303,18 +304,55 @@ EXTRA_QUERIES = {   # name: (file suffix, service, ADQL with the cone left open)
     "urat1": ("urat1.csv", GAIA_TAP, "SELECT urat1_oid, ra, dec, ra_error, dec_error, epoch, f_mag FROM gaiadr1.urat1_original_valid WHERE " + _CONE),
     "ucac4": ("ucac4.csv", GAIA_TAP, "SELECT ucac4_oid, ra, dec, ra_error_mean_epoch, dec_error_mean_epoch, pmra, pmde, mean_epoch_ra, mean_epoch_dec, magm, "
               "n_epochs FROM gaiadr1.ucac4_original_valid WHERE " + _CONE),
-    "nsc": ("nsc_meas.csv.gz", DATALAB_TAP, "SELECT measid, exposure, ccdnum, filter, mjd, ra, dec, raerr, decerr, mag_auto, fwhm, flags FROM nsc_dr2.meas "
-            "WHERE q3c_radial_query(ra, dec, %.6f, %.6f, %.4f)"),
+    "nsc": ("nsc_meas.csv.gz", DATALAB_TAP, None),        # refused a cone in December 2026: ``nsc_cone`` asks for a box
 }
+NSC_COLUMNS = "measid, exposure, ccdnum, filter, mjd, ra, dec, raerr, decerr, mag_auto, fwhm, flags"
+NSC_ROWS = 100000          # measurements taken from one field at most; where it holds more, the cone shrinks
 
 
-def tap_csv(url, adql, timeout=240, tries=2) -> pd.DataFrame:
-    """Synchronous TAP query returning CSV; raises when the service answers with an error document instead."""
-    data = urllib.parse.urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": adql}).encode()
-    b = http_get(url, timeout=timeout, tries=tries, data=data)
-    if b.lstrip()[:5] in (b"<?xml", b"<VOTA", b"<html", b"<!DOC"):
-        raise IOError("the service answered with an error: " + " ".join(b[:400].decode(errors="replace").split())[-200:])
-    return pd.read_csv(io.BytesIO(b))
+def tap_csv(url, adql, timeout=240, tries=2, maxrec=None) -> pd.DataFrame:
+    """Synchronous TAP query returning CSV; raises when the service answers with an error document instead.
+
+    Astro Data Lab also tells in such a document, and not by an HTTP error, that too many are using it.  The query is
+    then sent again after 5, 10 and 20 s.  ``maxrec`` asks for up to so many rows where a service returns fewer by default.
+    """
+    data = {"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": adql}
+    data = urllib.parse.urlencode(dict(data, MAXREC=maxrec) if maxrec else data).encode()
+    for wait in (5.0, 10.0, 20.0, None):
+        b = http_get(url, timeout=timeout, tries=tries, data=data)
+        if b.lstrip()[:5] not in (b"<?xml", b"<VOTA", b"<html", b"<!DOC"):
+            return pd.read_csv(io.BytesIO(b))
+        if b"too many clients" not in b:
+            why = re.search(rb'value="ERROR"\s*>(.*?)</INFO', b, re.S); text = (why.group(1) if why else b).decode(errors="replace")
+            raise IOError("the service refused the query: " + " ".join(re.sub(r"<!\[CDATA\[|\]\]>|<[^>]*>", " ", text).split())[:300])
+        if wait:
+            time.sleep(wait)
+    raise IOError("the service is busy (too many clients)")
+
+
+def nsc_cone(ra, dec, radius_deg):
+    """Measurements of the NOIRLab Source Catalog DR2 within ``radius_deg`` of a position: ``(table, radius used)``.
+
+    The service takes a box in right ascension and declination; the circle is cut out of it here.  Where the box holds more
+    than ``NSC_ROWS`` measurements a smaller radius is tried, down to about a fifth.
+    """
+    a, d = np.radians(ra), np.radians(dec)
+    for r in np.radians(radius_deg) * np.array([1.0, 0.7, 0.5, 0.33, 0.22]):
+        box = "dec BETWEEN %.7f AND %.7f" % (np.degrees(d - r), np.degrees(d + r))
+        if abs(d) + r < np.pi / 2:                        # else a pole is inside, and with it every right ascension
+            w = np.arcsin(np.sin(r) / np.cos(d)); lo, hi = np.degrees(a - w) % 360.0, np.degrees(a + w) % 360.0
+            box += (" AND ra BETWEEN %.7f AND %.7f" if lo < hi else " AND (ra >= %.7f OR ra <= %.7f)") % (lo, hi)      # the second across 0 h
+        t = tap_csv(DATALAB_TAP, "SELECT TOP %d %s FROM nsc_dr2.meas WHERE %s" % (NSC_ROWS + 1, NSC_COLUMNS, box), maxrec=NSC_ROWS + 1)
+        if len(t) <= NSC_ROWS:
+            x, y = np.radians(t.ra.to_numpy(float)) - a, np.radians(t.dec.to_numpy(float))
+            t = t[np.sin((y - d) / 2) ** 2 + np.cos(d) * np.cos(y) * np.sin(x / 2) ** 2 <= np.sin(r / 2) ** 2]
+            return t.reset_index(drop=True), float(np.degrees(r))
+    raise IOError("more than %d measurements within %.1f arcmin" % (NSC_ROWS, 60 * np.degrees(r)))
+
+
+def missing_extras(name, wd: Workdir, cfg: Config = Config()) -> list:
+    """The optional surveys asked for that are not downloaded.  Where a survey has no data for a star, its file exists and is empty."""
+    return [k for k in cfg.extra_surveys if k in EXTRA_QUERIES and not wd.has(name, EXTRA_QUERIES[k][0])]
 
 
 def download_extras(name, target, wd: Workdir, cfg: Config = Config(), which=None) -> dict:
@@ -325,7 +363,7 @@ def download_extras(name, target, wd: Workdir, cfg: Config = Config(), which=Non
     ucac4  UCAC4 mean positions, about 1998 to 2004 (all three from the copies in the Gaia archive)
     nsc    NOIRLab Source Catalog DR2 single-exposure measurements from DECam, Mosaic-3 and 90Prime (Astro Data Lab)
 
-    One query per survey; a failure is recorded in ``<name>_dlx.json`` and does not stop the others.
+    A failure is recorded in ``<name>_dlx.json`` and does not stop the others; the next call asks again for what is missing.
     """
     ra, dec = float(target["ra"]), float(target["dec"])
     f = wd.path(name, "dlx.json"); info = json.loads(f.read_text()) if f.exists() else dict(name=name)
@@ -335,7 +373,11 @@ def download_extras(name, target, wd: Workdir, cfg: Config = Config(), which=Non
             continue
         t0 = time.time(); info.pop(k + "_error", None)
         try:
-            d = tap_csv(url, adql % (ra, dec, cfg.ps1_radius_deg)); d.to_csv(out, index=False); info[k + "_rows"] = len(d)
+            if k == "nsc":
+                d, r = nsc_cone(ra, dec, cfg.ps1_radius_deg); info["nsc_radius"] = round(r, 4)
+            else:
+                d = tap_csv(url, adql % (ra, dec, cfg.ps1_radius_deg))
+            d.to_csv(out, index=False); info[k + "_rows"] = len(d)
         except Exception as e:
             info[k + "_error"] = _err(e)
         info["t_" + k] = round(time.time() - t0, 1)

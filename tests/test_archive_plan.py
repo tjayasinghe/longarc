@@ -35,7 +35,7 @@ def test_append_positions_rejects_nonpositive_errors():
         append_positions(ground, p, 1., 2.)
 
 
-def test_archive_replays_saved_scan_and_refits_only_measured_rows(tmp_path, monkeypatch):
+def test_archive_replays_saved_scan_and_refits_only_measured_rows(tmp_path, monkeypatch, capsys):
     import json
     from longarc import Config, Workdir, scan_with_clipping
     from longarc.cli import main
@@ -65,8 +65,9 @@ def test_archive_replays_saved_scan_and_refits_only_measured_rows(tmp_path, monk
     args = ["archive", str(targets), "--workdir", str(tmp_path), "--epochs", str(epochs),
             "--out", str(out), "--measurements", str(obs), "--refit-out", str(summary)]
     obs.write_text("name,id,x,y\nt,003,100,20\n")
-    with pytest.raises(ValueError, match="unknown measurement"):
+    with pytest.raises(SystemExit):
         main(args)
+    assert "longarc archive: t: unknown measurement IDs ['003']" in capsys.readouterr().err
     obs.write_text("name,id,x,y\nt,001,-87,53\n")
     def rescan(g, q, _):
         assert len(q) == len(ground) + 1
@@ -79,8 +80,9 @@ def test_archive_replays_saved_scan_and_refits_only_measured_rows(tmp_path, monk
     assert wd.path("t", "result.json").read_text() == saved
     stale = fit.allowed.assign(chi2=fit.allowed.chi2 + 1)
     stale.to_csv(wd.path("t", "allowed.csv"), index=False)
-    with pytest.raises(ValueError, match="cached"):
+    with pytest.raises(SystemExit):
         main(args)
+    assert "longarc archive: t: cached data, weights or allowed solutions differ" in capsys.readouterr().err
 
 
 def test_replay_scores_both_mass_families_and_preserves_unplayed(monkeypatch):
